@@ -7,8 +7,10 @@ import asyncio
 import os
 import signal
 import sys
+from pathlib import Path
 
 from . import __version__
+from .add_server import AddServerError, add_server
 from .client import (
     EXIT_CLIENT_ERROR,
     EXIT_INTERRUPTED,
@@ -42,6 +44,7 @@ examples:
   {PROG} fpga01 -e FPGA_PART=xcvu37p -e BUILD_MODE=release ./build.sh
   {PROG} gpu01 --timeout 60 -- nvidia-smi -L
   {PROG} --list
+  {PROG} --add gpu01 --ssh user@gpu01.example.com -d "GPU computation (CUDA, Python)"
   {PROG} --install-skill        # teach Claude Code to use this tool
 """
 
@@ -70,7 +73,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--install-skill", nargs="?", const=str(DEFAULT_SKILL_DIR), metavar="DIR",
                    help=f"install the '{SKILL_NAME}' Claude Code skill as DIR/{SKILL_NAME}.md "
                    f"(default DIR: {DEFAULT_SKILL_DIR}) and exit")
-    p.add_argument("--force", action="store_true", help="with --install-skill: overwrite an existing, modified skill")
+    add = p.add_argument_group(
+        "adding a server",
+        "--add fetches the server's token over SSH, saves it as tokens/NAME.token next to the config "
+        "and adds a NAME entry to the config, then checks the connection like --ping.")
+    add.add_argument("--add", metavar="NAME", help="add server NAME to the client config and exit")
+    add.add_argument("--ssh", metavar="[USER@]HOST", help="SSH destination to fetch the token from (default: NAME)")
+    add.add_argument("--address", metavar="HOST[:PORT]",
+                     help="where remote-exec-server listens (default: the SSH host name, port 50051)")
+    add.add_argument("-d", "--description", default="", help="what the server offers; shown by --list")
+    add.add_argument("--remote-token-file", metavar="PATH",
+                     help="token file on the server (default: ~/.config/remote-exec/token)")
+    add.add_argument("--no-ping", action="store_true", help="do not check the connection after adding")
+    p.add_argument("--force", action="store_true",
+                   help="with --install-skill: overwrite a modified skill; with --add: replace an existing server")
     p.add_argument("-v", "--version", action="version", version=f"%(prog)s {__version__}")
     return p
 
@@ -90,6 +106,35 @@ def do_install_skill(directory: str, force: bool) -> int:
         print(f"skill {status}: {path}")
         print(f"Claude Code can now use it automatically, or invoke it with /{SKILL_NAME}")
     return 0
+
+
+def do_add(args, parser: argparse.ArgumentParser) -> int:
+    if args.server or args.command:
+        parser.error("--add takes no SERVER or COMMAND")
+    path = Path(args.config).expanduser() if args.config else default_client_config_path()
+    ssh_target = args.ssh or args.add
+    try:
+        server = add_server(path, args.add, ssh_target, address=args.address, description=args.description,
+                            remote_token_file=args.remote_token_file, force=args.force)
+    except (AddServerError, ConfigError, SecurityError) as exc:
+        err(f"error: {exc}")
+        return EXIT_CLIENT_ERROR
+    print(f"added {server.name}: {server.host}:{server.port} (token: {server.token_file}, config: {path})")
+    if args.no_ping:
+        return 0
+    try:
+        endpoint = load_client_config(path).resolve(server.name)
+        return asyncio.run(_ping_only(endpoint, args.connect_timeout))
+    except (RemoteExecError, SecurityError, ConfigError) as exc:
+        err(f"warning: {server.name} was added, but the connection check failed: {exc}")
+        err(f"hint: is remote-exec-server running on {server.host}:{server.port} and reachable from here? "
+            f"Use --address to change the address, then check again with `{PROG} {server.name} --ping`")
+        return EXIT_CLIENT_ERROR
+
+
+async def _ping_only(endpoint, connect_timeout) -> int:
+    async with RemoteExecClient(endpoint, connect_timeout=connect_timeout) as client:
+        return await _ping(client)
 
 
 def parse_env(items: list[str]) -> dict[str, str]:
@@ -175,6 +220,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_intermixed_args(argv)
     if args.install_skill:
         return do_install_skill(args.install_skill, args.force)
+    if args.add:
+        return do_add(args, parser)
 
     try:
         config = load_client_config(args.config)

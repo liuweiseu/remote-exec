@@ -47,21 +47,28 @@ def generate_token_file(path: str | os.PathLike | None = None, force: bool = Fal
             f"token file {target} already exists; use --force to replace it "
             "(clients using the old token will be rejected)"
         )
+    write_private_file(target, secrets.token_hex(TOKEN_BYTES) + "\n", what="token file")
+    return target
+
+
+def write_private_file(path: str | os.PathLike, text: str, what: str = "file") -> Path:
+    """Atomically write ``text`` to ``path`` with mode 600 (parent dir 700 if created)."""
+    target = Path(path).expanduser()
     try:
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Write to a private temp file and rename it into place, so the token is
+        # Write to a private temp file and rename it into place, so the content is
         # never readable by others and an existing file is replaced atomically.
         fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
         try:
             with os.fdopen(fd, "w") as f:
-                f.write(secrets.token_hex(TOKEN_BYTES) + "\n")
+                f.write(text)
             os.chmod(tmp, 0o600)
             os.replace(tmp, target)
         except BaseException:
             os.unlink(tmp)
             raise
     except OSError as exc:
-        raise SecurityError(f"cannot write token file {target}: {exc.strerror or exc}") from exc
+        raise SecurityError(f"cannot write {what} {target}: {exc.strerror or exc}") from exc
     return target
 
 
