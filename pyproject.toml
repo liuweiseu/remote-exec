@@ -1,6 +1,6 @@
 [project]
 name = "remote-exec-grpc"
-version = "0.3.0"
+version = "0.3.1"
 description = "Lightweight gRPC remote command execution with real-time stdout/stderr streaming"
 readme = "README.md"
 requires-python = ">=3.11"
