@@ -92,3 +92,7 @@ configuration, server options and background mode, security (TLS/mTLS,
 per-server tokens, `tools.yaml` allow/deny rules), command logs, exit codes,
 systemd setup (`start --foreground`), and development. Example configs are in
 [examples/](examples/).
+
+## License
+
+[MIT](LICENSE)

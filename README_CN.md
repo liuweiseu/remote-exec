@@ -81,3 +81,7 @@ remote-exec-client install-skill
 `add` 的全部选项、手动编写 client 配置、server 选项和后台运行、安全（TLS/mTLS、每台 server
 独立 token、`tools.yaml` 允许/禁止规则）、命令日志、退出码、systemd 部署（`start --foreground`）
 和开发说明，请参阅[使用指南](docs/guide_CN.md)。配置示例见 [examples/](examples/)。
+
+## 许可证
+
+[MIT](LICENSE)
