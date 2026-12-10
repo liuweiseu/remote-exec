@@ -516,7 +516,8 @@ servers:
 
 之后 Claude 会自主使用该 skill（或在你输入 `/remote-exec <任务>` 时使用），调用例如
 `remote-exec-client run fpga01 --cwd /home/user/project --timeout 7200 "vivado -mode batch -source build.tcl"`，
-并读取流式输出和退出码。升级 package 后重新运行 `install-skill` 即可获得新版 skill。
+并读取流式输出和退出码。升级 package 后运行 `remote-exec-client install-skill --force` 获取新版 skill
+（不加 `--force` 时，内容不同的已有文件不会被覆盖）。
 
 ## 15. 测试
 

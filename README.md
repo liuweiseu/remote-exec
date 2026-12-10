@@ -40,6 +40,9 @@ SSH (so you need SSH access to the server) and writes
 remote-exec-client add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
 ```
 
+It then checks the connection; run `remote-exec-client ping gpu01` to check
+again later.
+
 **3. Run commands:**
 
 ```bash
@@ -54,6 +57,22 @@ Quote `'~/...'` so that `~` expands on the server, not locally.
 Without TLS the token is sent unencrypted: use this on a trusted network or
 VPN (e.g. WireGuard/Tailscale), or enable TLS (see the guide).
 
+## Commands
+
+| command | what it does |
+|---|---|
+| `remote-exec-server start` | start the server (background, `0.0.0.0:50051`) |
+| `remote-exec-server stop` / `status` | stop it / show whether it is running |
+| `remote-exec-server generate-token --force` | replace the token; then restart the server and re-run `add --force` on clients |
+| `remote-exec-client add NAME --ssh HOST` | register a server (fetches its token over SSH) |
+| `remote-exec-client list` | list configured servers |
+| `remote-exec-client ping NAME` | check connection and authentication |
+| `remote-exec-client run NAME "COMMAND"` | run a command, streaming its output |
+| `remote-exec-client install-skill` | install the Claude Code skill |
+
+`remote-exec-server COMMAND --help` and `remote-exec-client COMMAND --help`
+list all options.
+
 ## Use with Claude Code
 
 ```bash
@@ -61,11 +80,13 @@ remote-exec-client install-skill
 ```
 
 Claude can then discover your servers (`remote-exec-client list`) and run
-commands on them.
+commands on them. After upgrading remote-exec, run
+`remote-exec-client install-skill --force` to update the skill.
 
 ## More
 
-See the [User Guide](docs/guide.md) for `--add` options and manual client
+See the [User Guide](docs/guide.md) for all options of `add` and manual client
 configuration, server options and background mode, security (TLS/mTLS,
 per-server tokens, `tools.yaml` allow/deny rules), command logs, exit codes,
-systemd setup, and development. Example configs are in [examples/](examples/).
+systemd setup (`start --foreground`), and development. Example configs are in
+[examples/](examples/).

@@ -592,8 +592,9 @@ servers:
 
 Claude then uses the skill on its own (or when you type `/remote-exec <task>`) and calls, e.g.,
 `remote-exec-client run fpga01 --cwd /home/user/project --timeout 7200 "vivado -mode batch -source build.tcl"`.
-It reads the streamed output and the exit code. Re-run `install-skill` after
-upgrading the package to pick up a newer version of the skill.
+It reads the streamed output and the exit code. After upgrading the package,
+run `remote-exec-client install-skill --force` to pick up the new version of the
+skill (without `--force` an existing copy that differs is left alone).
 
 ## 15. Testing
 

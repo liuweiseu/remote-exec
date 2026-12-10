@@ -35,6 +35,8 @@ remote-exec-server stop
 remote-exec-client add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
 ```
 
+添加后会自动检查连接；之后可以随时用 `remote-exec-client ping gpu01` 再次检查。
+
 **3. 执行命令：**
 
 ```bash
@@ -49,6 +51,21 @@ echo $?                                                        # 远程命令的
 未启用 TLS 时 token 以明文传输：请在可信网络或 VPN（如 WireGuard/Tailscale）中使用，
 或者启用 TLS（见使用指南）。
 
+## 命令一览
+
+| 命令 | 作用 |
+|---|---|
+| `remote-exec-server start` | 启动 server（后台运行，`0.0.0.0:50051`） |
+| `remote-exec-server stop` / `status` | 停止 / 查看是否在运行 |
+| `remote-exec-server generate-token --force` | 更换 token；之后需重启 server，并在 client 上重新执行 `add --force` |
+| `remote-exec-client add NAME --ssh HOST` | 注册 server（通过 SSH 获取 token） |
+| `remote-exec-client list` | 列出已配置的 server |
+| `remote-exec-client ping NAME` | 检查连接和认证 |
+| `remote-exec-client run NAME "COMMAND"` | 执行命令，实时输出 |
+| `remote-exec-client install-skill` | 安装 Claude Code skill |
+
+`remote-exec-server COMMAND --help` 和 `remote-exec-client COMMAND --help` 会列出全部选项。
+
 ## 配合 Claude Code 使用
 
 ```bash
@@ -56,9 +73,10 @@ remote-exec-client install-skill
 ```
 
 之后 Claude 能通过 `remote-exec-client list` 发现已配置的 server，并在上面执行命令。
+升级 remote-exec 后，运行 `remote-exec-client install-skill --force` 更新 skill。
 
 ## 更多
 
-`--add` 的更多选项、手动编写 client 配置、server 选项和后台运行、安全（TLS/mTLS、每台 server
-独立 token、`tools.yaml` 允许/禁止规则）、命令日志、退出码、systemd 部署和开发说明，
-请参阅[使用指南](docs/guide_CN.md)。配置示例见 [examples/](examples/)。
+`add` 的全部选项、手动编写 client 配置、server 选项和后台运行、安全（TLS/mTLS、每台 server
+独立 token、`tools.yaml` 允许/禁止规则）、命令日志、退出码、systemd 部署（`start --foreground`）
+和开发说明，请参阅[使用指南](docs/guide_CN.md)。配置示例见 [examples/](examples/)。
