@@ -5,8 +5,9 @@
 #
 #   install -m 644 remote-exec-server.service /etc/systemd/system/
 #   install -d -o builder -m 700 /etc/remote-exec
-#   sudo -u builder /home/builder/.local/bin/remote-exec-server \
-#       --generate-token /etc/remote-exec/token          # copy to clients
+#   (the token file /etc/remote-exec/token is created on first start;
+#    clients fetch it with `remote-exec-client --add NAME --ssh HOST
+#    --remote-token-file /etc/remote-exec/token`)
 #   systemctl daemon-reload
 #   systemctl enable --now remote-exec-server
 #   journalctl -u remote-exec-server -f                 # logs + audit trail

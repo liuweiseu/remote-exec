@@ -156,9 +156,10 @@ If you upgrade `grpcio-tools`, keep the `grpcio`/`protobuf` lower bounds in
 
 ```bash
 remote-exec-server                       # 127.0.0.1:50051, local only
-remote-exec-server --generate-token      # create ~/.config/remote-exec/token (mode 600)
-remote-exec-server --host 0.0.0.0 --port 50051 --token-file ~/.config/remote-exec/token
+remote-exec-server --host 0.0.0.0        # serve other machines
+remote-exec-server --host 0.0.0.0 --token-file /etc/remote-exec/token
 remote-exec-server --config /etc/remote-exec/server.yaml
+remote-exec-server --generate-token --force   # rotate the token (old clients are locked out)
 ```
 
 Safety rules enforced at startup:
@@ -166,8 +167,11 @@ Safety rules enforced at startup:
 - **Default bind address is `127.0.0.1`**. Because the service is remote code
   execution, it must never be exposed by accident. To serve other machines you
   set `--host` explicitly.
-- **Non-loopback addresses require authentication** (`--token-file` and/or mTLS).
-  Otherwise the server refuses to start unless you pass `--insecure-no-auth`.
+- **A bearer token is always required**, on loopback too. The token file is
+  `--token-file` (default `~/.config/remote-exec/token`); if it does not exist,
+  the server creates it with a random 256-bit token (mode 600) and logs only
+  the path. Clients fetch it with `remote-exec-client --add` (§9). There is no
+  way to turn authentication off; mTLS can be added on top.
 - **Refuses to run as root** unless you pass `--allow-root`.
 - Warns when TLS is off on a non-loopback address.
 
@@ -315,13 +319,13 @@ This:
 | `--no-ping` | skip the connection check, e.g. when the server is not started yet |
 | `--force` | replace an existing entry with the same name (default: refuse) |
 
-The server must already have a token (`remote-exec-server --generate-token`).
+The server must have been started once, so that its token file exists.
 `--add` does not configure TLS: for TLS/mTLS servers add `tls`, `ca_cert`, etc.
 to the entry afterwards.
 
 ### One token per server
 
-Each server generates its own token (`remote-exec-server --generate-token`).
+Each server has its own token (created on first start).
 On the client, keep one token file per server and point each server entry at
 its own file with `token_file`:
 
@@ -358,6 +362,9 @@ For each server the client takes the first token it finds, in this order:
 3. `token` / `token_file` from `defaults:`. A server's own keys override
    `defaults`.
 4. the `$REMOTE_EXEC_TOKEN` environment variable
+5. only for loopback hosts (`127.0.0.1`, `localhost`, `::1`): the local server's
+   `~/.config/remote-exec/token`, so a server on the same machine works
+   without any client config. It is never sent to other hosts.
 
 So a shared token in `defaults` and per-server exceptions can be mixed:
 
@@ -435,8 +442,7 @@ See [examples/remote-exec-server.service](../examples/remote-exec-server.service
 sudo -u builder uv tool install /path/to/remote-exec
 sudo install -m 644 examples/remote-exec-server.service /etc/systemd/system/
 sudo install -d -o builder -m 700 /etc/remote-exec
-sudo -u builder /home/builder/.local/bin/remote-exec-server --generate-token /etc/remote-exec/token
-# edit User=/ExecStart= paths in the unit
+# edit User=/ExecStart= paths in the unit; /etc/remote-exec/token is created on first start
 sudo systemctl daemon-reload
 sudo systemctl enable remote-exec-server
 sudo systemctl start remote-exec-server
@@ -456,16 +462,17 @@ authenticate can run any command as the service user.
   interface (Tailscale/WireGuard IP) over `0.0.0.0`. Never expose the port to
   the internet; firewall it.
 - **Authenticate even on private networks**:
-  - *Bearer token*: `--token-file` on the server; `token_file` in the client
-    config. The token is compared in constant time. Keep the file at mode 600
-    (the server warns otherwise).
-    `remote-exec-server --generate-token [FILE]` creates a random 256-bit token.
-    The default FILE is `~/.config/remote-exec/token`. The file gets mode 600
-    and its directory 700, and the token itself is never printed. An existing
-    file is only replaced with `--force`, because that locks out clients still
-    using the old token. Copy the file to each client (e.g. `scp`, then
-    `chmod 600`) and point `token_file` at it. Without TLS the token travels in clear text,
-    which is fine inside WireGuard/Tailscale but not on a shared LAN.
+  - *Bearer token* (always on): `--token-file` on the server; `token_file` in
+    the client config (`remote-exec-client --add` sets this up). The token is
+    compared in constant time. Keep the file at mode 600 (the server warns
+    otherwise). A missing token file is created on startup with a random
+    256-bit token; the file gets mode 600 and its directory 700, and the token
+    itself is never printed. `remote-exec-server --generate-token [FILE]` does
+    the same without starting the server; an existing file is only replaced
+    with `--force`, because that locks out clients still using the old token
+    (re-run `remote-exec-client --add NAME --force` on each client).
+    Without TLS the token travels in clear text, which is fine inside
+    WireGuard/Tailscale but not on a shared LAN.
   - *TLS*: `--tls-cert/--tls-key` on the server; `tls: true` + `ca_cert` on the
     client.
   - *mTLS* (recommended for LANs): add `--tls-client-ca` on the server, and
@@ -546,7 +553,8 @@ uv run pytest            # ~20 s
   precedence, safety checks.
 - `tests/test_skill.py`: `--install-skill` (default/custom dir, update, `--force`).
 - `tests/test_token.py`: `--generate-token` (permissions, randomness, `--force`,
-  generated token authenticates).
+  no overwrite on concurrent creation, generated token authenticates) and the
+  client's loopback token fallback.
 - `tests/test_add_server.py`: `--add` (comment-preserving config edits,
   replacing entries, end-to-end flow with a fake `ssh`, file modes, errors).
 - `tests/test_policy.py`: `tools.yaml` (command analysis, deny-wins, globs,

@@ -47,12 +47,19 @@ def generate_token_file(path: str | os.PathLike | None = None, force: bool = Fal
             f"token file {target} already exists; use --force to replace it "
             "(clients using the old token will be rejected)"
         )
-    write_private_file(target, secrets.token_hex(TOKEN_BYTES) + "\n", what="token file")
+    try:
+        write_private_file(target, secrets.token_hex(TOKEN_BYTES) + "\n", what="token file", exclusive=not force)
+    except FileExistsError:
+        raise SecurityError(f"token file {target} already exists; use --force to replace it") from None
     return target
 
 
-def write_private_file(path: str | os.PathLike, text: str, what: str = "file") -> Path:
-    """Atomically write ``text`` to ``path`` with mode 600 (parent dir 700 if created)."""
+def write_private_file(path: str | os.PathLike, text: str, what: str = "file", exclusive: bool = False) -> Path:
+    """Atomically write ``text`` to ``path`` with mode 600 (parent dir 700 if created).
+
+    With ``exclusive`` an existing file is never replaced (``FileExistsError``),
+    even if another process creates it concurrently.
+    """
     target = Path(path).expanduser()
     try:
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -63,10 +70,17 @@ def write_private_file(path: str | os.PathLike, text: str, what: str = "file") -
             with os.fdopen(fd, "w") as f:
                 f.write(text)
             os.chmod(tmp, 0o600)
-            os.replace(tmp, target)
+            if exclusive:
+                os.link(tmp, target)  # fails if target exists; the content is complete when it appears
+                os.unlink(tmp)
+            else:
+                os.replace(tmp, target)
         except BaseException:
-            os.unlink(tmp)
+            if os.path.exists(tmp):
+                os.unlink(tmp)
             raise
+    except FileExistsError:
+        raise
     except OSError as exc:
         raise SecurityError(f"cannot write {what} {target}: {exc.strerror or exc}") from exc
     return target

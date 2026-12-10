@@ -185,7 +185,7 @@ def load_client_config(path: str | os.PathLike | None = None) -> ClientConfig:
 SERVER_CONFIG_KEYS = {
     "host", "port", "listen", "token_file", "tls_cert", "tls_key", "tls_client_ca",
     "max_concurrent", "max_timeout", "shell", "kill_grace", "log_level", "log_file",
-    "insecure_no_auth", "allow_root", "tools",
+    "allow_root", "tools",
     "command_log", "command_log_max_mb", "command_log_keep", "no_command_log",
 }
 
@@ -194,6 +194,9 @@ def load_server_config(path: str | os.PathLike) -> dict[str, Any]:
     cfg_path = Path(path).expanduser()
     data = _load_yaml(cfg_path)
     data = {k.replace("-", "_"): v for k, v in data.items()}
+    if "insecure_no_auth" in data:
+        raise ConfigError(f"{cfg_path}: insecure_no_auth was removed: a token is always required "
+                          "(generated automatically if token_file does not exist)")
     unknown = set(data) - SERVER_CONFIG_KEYS
     if unknown:
         raise ConfigError(f"{cfg_path}: unknown key(s): {', '.join(sorted(unknown))}")

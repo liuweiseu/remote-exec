@@ -142,23 +142,42 @@ def test_server_config_unknown_key(tmp_path):
         load_server_config(write(tmp_path, "hots: x\n"))
 
 
-def test_refuse_public_bind_without_auth():
-    settings, opts = settings_for(["--host", "0.0.0.0"])
-    with pytest.raises(SecurityError, match="authentication"):
-        server_cli.check_safety(settings, opts)
-    settings, opts = settings_for(["--host", "0.0.0.0", "--insecure-no-auth"])
-    server_cli.check_safety(settings, opts)  # explicit opt-out
+def test_token_file_generated_when_missing(tmp_path, caplog):
+    tok = tmp_path / "sub" / "token"
+    settings, _ = settings_for(["--host", "0.0.0.0", "--token-file", str(tok)])
+    assert tok.exists() and (tok.stat().st_mode & 0o777) == 0o600
+    assert settings.token == tok.read_text().strip() and len(settings.token) == 64
+    assert settings.token not in caplog.text  # only the path is logged
+    again, _ = settings_for(["--token-file", str(tok)])
+    assert again.token == settings.token  # existing token is reused, not replaced
+
+
+def test_default_token_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings, _ = settings_for([])  # loopback too: a token is always required
+    default = tmp_path / ".config" / "remote-exec" / "token"
+    assert settings.token == default.read_text().strip()
 
 
 def test_public_bind_with_token_ok(tmp_path):
     tok = write(tmp_path, "abc", "token")
     settings, opts = settings_for(["--host", "0.0.0.0", "--token-file", str(tok)])
+    assert settings.token == "abc"
     server_cli.check_safety(settings, opts)
 
 
-def test_loopback_without_auth_ok():
+def test_check_safety_requires_token():
     settings, opts = settings_for([])
-    server_cli.check_safety(settings, opts)
+    settings.token = None
+    with pytest.raises(SecurityError, match="token"):
+        server_cli.check_safety(settings, opts)
+
+
+def test_insecure_no_auth_removed(tmp_path, capsys):
+    assert server_cli.main(["--host", "0.0.0.0", "--insecure-no-auth"]) == 2
+    assert "was removed" in capsys.readouterr().err
+    with pytest.raises(ConfigError, match="was removed"):
+        load_server_config(write(tmp_path, "insecure_no_auth: true\n", "server.yaml"))
 
 
 def test_refuse_root(monkeypatch):

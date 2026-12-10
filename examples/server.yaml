@@ -5,7 +5,8 @@ host: 0.0.0.0          # or e.g. the Tailscale/WireGuard address only
 port: 50051
 # listen: 0.0.0.0:50051  # alternative to host + port
 
-# Authentication is mandatory on non-loopback addresses.
+# A token is always required. If this file is missing, a random token is
+# generated here on startup (default: ~/.config/remote-exec/token).
 token_file: /etc/remote-exec/token     # owned by the service user, mode 600
 
 # Optional TLS; adding tls_client_ca enables mutual TLS.

@@ -84,8 +84,7 @@ def fetch_token_via_ssh(target: str, remote_token_file: str | None = None) -> st
         if detail:
             msg += f": {detail}"
         if "No such file" in detail:
-            msg += (f"\nhint: create it on the server with `remote-exec-server --generate-token`"
-                    f"{'' if remote_token_file is None else ' ' + remote_token_file}, "
+            msg += ("\nhint: start remote-exec-server on the server once (it creates its token file), "
                     "or pass --remote-token-file if the server uses another file")
         raise AddServerError(msg)
     token = r.stdout.decode(errors="replace").strip()

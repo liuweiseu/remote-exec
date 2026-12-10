@@ -78,3 +78,35 @@ async def test_generated_token_authenticates(server_factory, tmp_path):
     with pytest.raises(RemoteExecError, match="authentication failed"):
         async with RemoteExecClient(ep) as client:
             await client.run("true")
+
+
+def test_generate_never_replaces_concurrently_created_file(tmp_path, monkeypatch):
+    """Without --force, a file that appears between the check and the write is kept."""
+    path = tmp_path / "token"
+    real_link = __import__("os").link
+
+    def link_after_other_process(src, dst):
+        Path(dst).write_text("theirs\n")
+        return real_link(src, dst)
+
+    monkeypatch.setattr("remote_exec.security.os.link", link_after_other_process)
+    with pytest.raises(SecurityError, match="already exists"):
+        generate_token_file(path)
+    assert path.read_text() == "theirs\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["token"]  # temp file cleaned up
+
+
+def test_client_uses_local_token_only_for_loopback(tmp_path, monkeypatch):
+    from remote_exec.client import resolve_token
+    from remote_exec.config import ServerEndpoint
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    local = generate_token_file(tmp_path / ".config" / "remote-exec" / "token")
+    for host in ("127.0.0.1", "localhost", "::1"):
+        assert resolve_token(ServerEndpoint(name="x", host=host)) == read_secret_file(local)
+    assert resolve_token(ServerEndpoint(name="x", host="gpu01.example.com")) is None
+    explicit = tmp_path / "other"
+    explicit.write_text("configured\n")
+    assert resolve_token(ServerEndpoint(name="x", host="127.0.0.1", token_file=str(explicit))) == "configured"
+    monkeypatch.setenv("REMOTE_EXEC_TOKEN", "from-env")
+    assert resolve_token(ServerEndpoint(name="x", host="127.0.0.1")) == "from-env"

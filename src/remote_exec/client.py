@@ -18,7 +18,7 @@ from datetime import datetime
 import grpc
 
 from .config import TOKEN_ENV_VAR, ServerEndpoint
-from .security import auth_metadata, channel_credentials, read_secret_file
+from .security import DEFAULT_TOKEN_FILE, auth_metadata, channel_credentials, is_loopback_host, read_secret_file
 from .v1 import remote_exec_pb2 as pb
 from .v1 import remote_exec_pb2_grpc as pb_grpc
 
@@ -94,7 +94,12 @@ def resolve_token(endpoint: ServerEndpoint) -> str | None:
         return endpoint.token
     if endpoint.token_file:
         return read_secret_file(endpoint.token_file)
-    return os.environ.get(TOKEN_ENV_VAR) or None
+    if env := os.environ.get(TOKEN_ENV_VAR):
+        return env
+    # A server on this machine: use its token (same user), never sent anywhere else.
+    if is_loopback_host(endpoint.host) and DEFAULT_TOKEN_FILE.expanduser().exists():
+        return read_secret_file(DEFAULT_TOKEN_FILE)
+    return None
 
 
 def _describe_rpc_error(endpoint: ServerEndpoint, err: grpc.aio.AioRpcError) -> str:

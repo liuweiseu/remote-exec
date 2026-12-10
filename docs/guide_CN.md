@@ -142,17 +142,20 @@ proto 文件放在 `proto/remote_exec/v1/`（而不是 `proto/remote_exec.proto`
 
 ```bash
 remote-exec-server                       # 127.0.0.1:50051，仅本机可访问
-remote-exec-server --generate-token      # 创建 ~/.config/remote-exec/token（权限 600）
-remote-exec-server --host 0.0.0.0 --port 50051 --token-file ~/.config/remote-exec/token
+remote-exec-server --host 0.0.0.0        # 为其他机器提供服务
+remote-exec-server --host 0.0.0.0 --token-file /etc/remote-exec/token
 remote-exec-server --config /etc/remote-exec/server.yaml
+remote-exec-server --generate-token --force   # 更换 token（使用旧 token 的 client 会被拒绝）
 ```
 
 启动时强制执行的安全规则：
 
 - **默认监听地址为 `127.0.0.1`**。由于该服务本质上就是远程代码执行，绝不能被意外暴露。
   要为其他机器提供服务，需要显式指定 `--host`。
-- **非 loopback 地址必须配置认证**（`--token-file` 和/或 mTLS）。否则 server 拒绝启动，
-  除非传入 `--insecure-no-auth`。
+- **始终要求 bearer token**，监听 loopback 时也一样。token 文件由 `--token-file` 指定
+  （默认 `~/.config/remote-exec/token`）；文件不存在时，server 会用 256 位随机 token 创建它
+  （权限 600），日志中只记录路径。client 用 `remote-exec-client --add` 获取它（见 §9）。
+  认证无法关闭；可以在此基础上再加 mTLS。
 - **拒绝以 root 身份运行**，除非传入 `--allow-root`。
 - 在非 loopback 地址上未启用 TLS 时会输出警告。
 
@@ -280,12 +283,12 @@ remote-exec-client --add gpu01 --ssh user@gpu01.example.local -d "GPU computatio
 | `--no-ping` | 跳过连接检查，例如 server 还没有启动时 |
 | `--force` | 替换同名的已有条目（默认拒绝） |
 
-server 上必须已经有 token（`remote-exec-server --generate-token`）。`--add` 不配置 TLS：
+server 必须至少启动过一次，这样它的 token 文件才存在。`--add` 不配置 TLS：
 对于 TLS/mTLS server，请在添加后手动为条目补上 `tls`、`ca_cert` 等键。
 
 ### 每台 server 使用独立的 token
 
-每台 server 各自生成自己的 token（`remote-exec-server --generate-token`）。
+每台 server 都有自己的 token（首次启动时生成）。
 在 client 上为每台 server 保存一个 token 文件，并在各自的配置中用 `token_file` 指向它：
 
 ```yaml
@@ -320,6 +323,9 @@ remote-exec-client gpu01 --ping
 2. 该 server 配置中的 `token_file:`
 3. `defaults:` 中的 `token` / `token_file`。server 自己的配置会覆盖 `defaults`。
 4. 环境变量 `$REMOTE_EXEC_TOKEN`
+5. 仅对本机地址（`127.0.0.1`、`localhost`、`::1`）：本机 server 的
+   `~/.config/remote-exec/token`，因此同一台机器上的 server 无需任何 client 配置即可使用。
+   该 token 绝不会发送给其他主机。
 
 因此可以混合使用：`defaults` 中放一个共用的 token，个别 server 单独覆盖：
 
@@ -389,8 +395,7 @@ remote-exec-client gpu01 --timeout 60 -- ls -la /data   # 未加引号的多个�
 sudo -u builder uv tool install /path/to/remote-exec
 sudo install -m 644 examples/remote-exec-server.service /etc/systemd/system/
 sudo install -d -o builder -m 700 /etc/remote-exec
-sudo -u builder /home/builder/.local/bin/remote-exec-server --generate-token /etc/remote-exec/token
-# 修改 unit 文件中的 User= / ExecStart= 路径
+# 修改 unit 文件中的 User= / ExecStart= 路径；/etc/remote-exec/token 会在首次启动时自动创建
 sudo systemctl daemon-reload
 sudo systemctl enable remote-exec-server
 sudo systemctl start remote-exec-server
@@ -407,13 +412,14 @@ journalctl -u remote-exec-server -f
 - 默认绑定 loopback。用于远程访问时，优先绑定到私有网络接口（Tailscale/WireGuard IP），
   而不是 `0.0.0.0`。绝不要把端口暴露到公网；用防火墙加以限制。
 - **即使在私有网络中也要启用认证**：
-  - *Bearer token*：server 端使用 `--token-file`；client 配置中使用 `token_file`。token 采用
-    常量时间比较。请将文件权限设为 600（否则 server 会发出警告）。
-    `remote-exec-server --generate-token [FILE]` 可生成 256 位随机 token，FILE 默认为
-    `~/.config/remote-exec/token`。生成的文件权限为 600、所在目录为 700，token 本身不会打印出来。
-    已有文件只有加 `--force` 才会被替换，因为替换后仍使用旧 token 的 client 都会被拒绝。
-    把该文件复制到每台 client（例如 `scp` 后 `chmod 600`），并让 `token_file` 指向它。未启用 TLS 时 token 以明文
-    传输，在 WireGuard/Tailscale 内部没问题，但不适用于共享的局域网。
+  - *Bearer token*（始终启用）：server 端使用 `--token-file`；client 配置中使用 `token_file`
+    （`remote-exec-client --add` 会自动配置）。token 采用常量时间比较。请将文件权限设为 600
+    （否则 server 会发出警告）。token 文件不存在时，server 启动时会生成 256 位随机 token，
+    文件权限为 600、所在目录为 700，token 本身不会打印出来。
+    `remote-exec-server --generate-token [FILE]` 只生成文件、不启动 server；已有文件只有加
+    `--force` 才会被替换，因为替换后仍使用旧 token 的 client 都会被拒绝（需要在每台 client 上
+    重新执行 `remote-exec-client --add NAME --force`）。未启用 TLS 时 token 以明文传输，
+    在 WireGuard/Tailscale 内部没问题，但不适用于共享的局域网。
   - *TLS*：server 端使用 `--tls-cert/--tls-key`；client 端使用 `tls: true` + `ca_cert`。
   - *mTLS*（局域网推荐）：server 端再加上 `--tls-client-ca`，client 端配置
     `client_cert`/`client_key`。client 证书的 CN 会出现在审计日志中。
@@ -476,7 +482,8 @@ uv run pytest            # 约 20 秒
   时远程进程树被终止、server 关闭，以及拒绝未认证的公网绑定。如果固定端口已被占用，相应测试会被跳过。
 - `tests/test_config.py`：配置解析、默认/自定义端口、server 选项优先级、安全检查。
 - `tests/test_skill.py`：`--install-skill`（默认/自定义目录、更新、`--force`）。
-- `tests/test_token.py`：`--generate-token`（文件权限、随机性、`--force`、生成的 token 可通过认证）。
+- `tests/test_token.py`：`--generate-token`（文件权限、随机性、`--force`、并发创建时不覆盖、
+  生成的 token 可通过认证），以及 client 对本机地址的 token 回退。
 - `tests/test_add_server.py`：`--add`（保留注释的配置修改、替换条目、用假 ssh 跑通完整流程、文件权限、错误处理）。
 - `tests/test_policy.py`：`tools.yaml`（命令解析、deny 优先、通配符、默认值、自动重新加载、拦截、退出码 126）。
 - `tests/test_cmdlog.py`：命令日志（格式、不完整行和超长行、轮转、保留数量、文件权限、默认位置、关闭）。

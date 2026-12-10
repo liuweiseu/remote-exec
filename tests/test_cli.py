@@ -191,10 +191,26 @@ def test_client_sigkill_disconnect_kills_remote(server_and_config, tmp_path):
     assert wait_until(lambda: not pid_alive(child), 15), "remote process survived client SIGKILL"
 
 
-def test_server_refuses_public_bind_without_auth():
-    r = subprocess.run([SERVER, "--host", "0.0.0.0", "--port", str(free_port())], capture_output=True, timeout=30)
-    assert r.returncode == 2
-    assert b"without authentication" in r.stderr
+def test_server_generates_token_and_requires_it(running_server, config_file, tmp_path):
+    token_file = tmp_path / "server-token"
+    port = free_port()
+    running_server("--listen", f"127.0.0.1:{port}", "--token-file", str(token_file), port=port)
+    assert token_file.exists()
+    wrong = tmp_path / "wrong-token"
+    wrong.write_text("nope\n")
+    wrong.chmod(0o600)
+    r = client("srv", "echo hi", config=config_file({"srv": {"host": "127.0.0.1", "port": port,
+                                                             "token_file": str(wrong)}}))
+    assert r.returncode == 255 and b"authentication" in r.stderr
+    r = client("srv", "echo hi", config=config_file({"srv": {"host": "127.0.0.1", "port": port,
+                                                             "token_file": str(token_file)}}))
+    assert r.returncode == 0 and r.stdout == b"hi\n", r.stderr
+
+
+def test_server_insecure_no_auth_removed():
+    r = subprocess.run([SERVER, "--host", "0.0.0.0", "--port", str(free_port()), "--insecure-no-auth"],
+                       capture_output=True, timeout=30)
+    assert r.returncode == 2 and b"was removed" in r.stderr
 
 
 def test_server_shutdown_kills_running_commands(running_server, config_file, tmp_path):

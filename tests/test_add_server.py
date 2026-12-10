@@ -223,7 +223,7 @@ def test_add_missing_remote_token(fake_ssh, tmp_path):
     cfg = tmp_path / "config.yaml"
     r = client("--add", "box", "--remote-token-file", str(tmp_path / "nope"), "--no-ping", config=cfg, env=env)
     assert r.returncode == 255
-    assert b"--generate-token" in r.stderr
+    assert b"start remote-exec-server" in r.stderr
     assert not cfg.exists() and not (tmp_path / "tokens").exists()
 
 

@@ -8,6 +8,7 @@ import logging
 import os
 import signal
 import sys
+from pathlib import Path
 
 from . import __version__
 from .cmdlog import DEFAULT_COMMAND_LOG, DEFAULT_MAX_MB, CommandLog
@@ -31,7 +32,6 @@ DEFAULTS = {
     "tls_cert": None,
     "tls_key": None,
     "tls_client_ca": None,
-    "insecure_no_auth": False,
     "allow_root": False,
     "listen": None,
     "tools": None,
@@ -47,8 +47,9 @@ def build_parser() -> argparse.ArgumentParser:
         prog="remote-exec-server",
         description="Run the remote-exec gRPC server. Executes commands requested by "
         "remote-exec-client as the current (non-root) user.",
-        epilog="Listening on a non-loopback address requires authentication "
-        "(--token-file and/or --tls-client-ca) unless --insecure-no-auth is given.",
+        epilog="A bearer token is always required. If the token file does not exist yet, a new random "
+        f"token is generated there on startup (default: {DEFAULT_TOKEN_FILE}); clients fetch it with "
+        "`remote-exec-client --add NAME --ssh HOST`.",
     )
     addr = p.add_argument_group("listen address")
     addr.add_argument("--host", help=f"address to bind (default: {DEFAULT_HOST}; use 0.0.0.0 for all interfaces)")
@@ -57,16 +58,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", metavar="FILE", help="YAML file with server settings (CLI options override it)")
 
     sec = p.add_argument_group("security")
-    sec.add_argument("--token-file", metavar="FILE", help="file containing the shared bearer token clients must send")
+    sec.add_argument("--token-file", metavar="FILE",
+                     help=f"file with the bearer token clients must send; created with a new random token "
+                     f"if missing (default: {DEFAULT_TOKEN_FILE})")
     sec.add_argument("--tls-cert", metavar="FILE", help="server TLS certificate (PEM)")
     sec.add_argument("--tls-key", metavar="FILE", help="server TLS private key (PEM)")
     sec.add_argument("--tls-client-ca", metavar="FILE", help="CA for client certificates; enables mTLS")
-    sec.add_argument("--insecure-no-auth", action="store_true", default=None,
-                     help="allow listening on a non-loopback address without any authentication (NOT recommended)")
+    sec.add_argument("--insecure-no-auth", action="store_true", default=None, help=argparse.SUPPRESS)  # removed
     sec.add_argument("--allow-root", action="store_true", default=None,
                      help="allow running as root (NOT recommended)")
     sec.add_argument("--generate-token", nargs="?", const=str(DEFAULT_TOKEN_FILE), metavar="FILE",
-                     help=f"create a new random token file (mode 600) and exit; default FILE: {DEFAULT_TOKEN_FILE}")
+                     help=f"create a new random token file (mode 600) and exit, e.g. to rotate the token "
+                     f"with --force; default FILE: {DEFAULT_TOKEN_FILE}")
     sec.add_argument("--force", action="store_true", default=None,
                      help="with --generate-token: replace an existing token file")
 
@@ -124,7 +127,7 @@ def resolve_settings(args: argparse.Namespace) -> tuple[ServerSettings, dict]:
         # Relative paths are relative to the directory the server is started from.
         command_log = os.path.abspath(os.path.expanduser(str(opts["command_log"])))
 
-    token = read_secret_file(opts["token_file"]) if opts["token_file"] else None
+    token = load_or_create_token(opts["token_file"] or DEFAULT_TOKEN_FILE)
     settings = ServerSettings(
         host=str(opts["host"]), port=opts["port"], shell=opts["shell"] or "",
         max_concurrent=int(opts["max_concurrent"]), max_timeout=opts["max_timeout"],
@@ -137,24 +140,30 @@ def resolve_settings(args: argparse.Namespace) -> tuple[ServerSettings, dict]:
     return settings, opts
 
 
+def load_or_create_token(path: str | os.PathLike) -> str:
+    """Read the token file, generating a new random token there first if it does not exist."""
+    target = Path(path).expanduser()
+    if not target.exists():
+        try:
+            generate_token_file(target)
+            log.info("generated a new token file %s (mode 600); clients can fetch it with "
+                     "`remote-exec-client --add NAME --ssh HOST`", target)
+        except SecurityError:
+            if not target.exists():  # lost a race with another server creating it: use theirs
+                raise
+    return read_secret_file(target)
+
+
 def check_safety(settings: ServerSettings, opts: dict) -> None:
     if hasattr(os, "geteuid") and os.geteuid() == 0 and not opts["allow_root"]:
         raise SecurityError(
             "refusing to run as root: commands would execute with full privileges. "
             "Run as an unprivileged user (or pass --allow-root if you really mean it)."
         )
-    authenticated = bool(settings.token or settings.tls_client_ca)
-    if not is_loopback_host(settings.host):
-        if not authenticated and not opts["insecure_no_auth"]:
-            raise SecurityError(
-                f"refusing to listen on non-loopback address {settings.host!r} without authentication. "
-                "Configure --token-file and/or mTLS (--tls-cert/--tls-key/--tls-client-ca), "
-                "or pass --insecure-no-auth on a fully trusted network."
-            )
-        if not authenticated:
-            log.warning("listening on %s WITHOUT authentication: anyone who can reach this port can run commands", settings.host)
-        if not settings.tls_cert:
-            log.warning("TLS is disabled: traffic (including the token) is unencrypted; use only over a trusted/encrypted network such as WireGuard/Tailscale")
+    if not settings.token:
+        raise SecurityError("no authentication token configured")
+    if not is_loopback_host(settings.host) and not settings.tls_cert:
+        log.warning("TLS is disabled: traffic (including the token) is unencrypted; use only over a trusted/encrypted network such as WireGuard/Tailscale")
 
 
 def setup_logging(level: str, log_file: str | None) -> None:
@@ -185,14 +194,19 @@ def do_generate_token(path: str, force: bool) -> int:
         return 1
     print(f"token written to {target} (mode 600)")
     print("next steps:")
-    print(f"  server: remote-exec-server --host 0.0.0.0 --token-file {target}")
-    print("  client: copy this file to the client machine (e.g. ~/.config/remote-exec/token, chmod 600)")
-    print("          and set 'token_file:' in the client config")
+    default = target == DEFAULT_TOKEN_FILE.expanduser()
+    print(f"  server: remote-exec-server --host 0.0.0.0{'' if default else f' --token-file {target}'}")
+    print(f"  client: remote-exec-client --add NAME --ssh {os.uname().nodename}"
+          f"{'' if default else f' --remote-token-file {target}'}")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.insecure_no_auth:
+        print("remote-exec-server: error: --insecure-no-auth was removed: a token is always required. "
+              f"Without --token-file one is generated automatically at {DEFAULT_TOKEN_FILE}.", file=sys.stderr)
+        return 2
     if args.generate_token:
         return do_generate_token(args.generate_token, bool(args.force))
     try:

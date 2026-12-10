@@ -14,11 +14,11 @@ uv tool install remote-exec-grpc     # 提供 remote-exec-server 和 remote-exec
 
 ## 快速上手
 
-**1. 在远程服务器上**生成 token 并启动 server：
+**1. 在远程服务器上**启动 server。首次启动时会在 `~/.config/remote-exec/token` 生成随机 token，
+client 必须提供它才能连接。
 
 ```bash
-remote-exec-server --generate-token                      # 写入 ~/.config/remote-exec/token
-remote-exec-server --host 0.0.0.0 --token-file ~/.config/remote-exec/token
+remote-exec-server --host 0.0.0.0
 ```
 
 **2. 在本地机器上**注册这台 server。它会通过 SSH 取回 token，并自动写好
