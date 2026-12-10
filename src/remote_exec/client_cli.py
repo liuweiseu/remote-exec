@@ -1,13 +1,16 @@
-"""``remote-exec-client`` command line entry point."""
+"""``remote-exec-client`` command line: ``run``, ``list``, ``ping``, ``add``, ``install-skill``."""
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import os
 import signal
 import sys
 from pathlib import Path
+from typing import Annotated, Optional
+
+import typer
+from rich.table import Table
 
 from . import __version__
 from .add_server import AddServerError, add_server
@@ -23,118 +26,73 @@ from .client import (
 from .config import ClientConfig, ConfigError, default_client_config_path, load_client_config
 from .security import SecurityError
 from .skill import DEFAULT_SKILL_DIR, SKILL_NAME, SkillExistsError, install_skill
+from .ui import err, escape, hint, out, success, warning
+from .ui import error as _error
 
 PROG = "remote-exec-client"
 
-EPILOG = f"""\
-exit status:
-  N     the remote command's exit status (128+N if killed by signal N)
-  124   the command timed out (--timeout)
-  126   the server's tools policy does not allow a program in the command
-        (see the allow/deny lists shown by --ping)
-  130   interrupted locally (Ctrl-C); the remote command is terminated
-  255   remote-exec error: config, connection, authentication, or the command
-        could not be started (message on stderr)
 
-default config: {default_client_config_path()}  (override with --config or $REMOTE_EXEC_CONFIG)
+def error(message: str) -> None:
+    _error(PROG, message)
 
-examples:
-  {PROG} fpga01 hostname
-  {PROG} fpga01 --cwd /home/user/project "vivado -mode batch -source build.tcl"
-  {PROG} fpga01 -e FPGA_PART=xcvu37p -e BUILD_MODE=release ./build.sh
-  {PROG} gpu01 --timeout 60 -- nvidia-smi -L
-  {PROG} --list
-  {PROG} --add gpu01 --ssh user@gpu01.example.com -d "GPU computation (CUDA, Python)"
-  {PROG} --install-skill        # teach Claude Code to use this tool
+
+EXIT_STATUS_HELP = """\
+[bold]Exit status:[/]
+
+  N      the remote command's exit status (128+N if killed by signal N)
+  124    the command timed out (--timeout)
+  126    the server's tools policy does not allow a program in the command (see `ping`)
+  130    interrupted locally (Ctrl-C); the remote command is terminated
+  255    remote-exec error: config, connection, authentication, or the command could not be started
 """
 
-
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
-        prog=PROG,
-        description="Run a shell command on a remote-exec-server and stream its stdout/stderr, "
-        "exiting with the remote exit status (like ssh).",
-        epilog=EPILOG,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("server", nargs="?", help="server name from the config, or HOST[:PORT] (default port 50051)")
-    p.add_argument("command", nargs="*", help="command line; multiple words are joined with spaces (like ssh)")
-    p.add_argument("-C", "--cwd", metavar="DIR", help="remote working directory (absolute, or ~/...)")
-    p.add_argument("-e", "--env", metavar="KEY=VALUE", action="append", default=[],
-                   help="set a remote environment variable (repeatable); bare KEY copies the local value")
-    p.add_argument("-t", "--timeout", type=float, metavar="SECONDS",
-                   help="kill the remote command (and its children) after SECONDS")
-    p.add_argument("-c", "--config", metavar="FILE", help="client config file")
-    p.add_argument("--connect-timeout", type=float, metavar="SECONDS",
-                   help="max wait for the server to accept the command (default: 10)")
-    p.add_argument("--verbose", action="store_true", help="print execution summary to stderr")
-    p.add_argument("--list", action="store_true", help="list configured servers and exit")
-    p.add_argument("--ping", action="store_true", help="check that SERVER is reachable and show its info")
-    p.add_argument("--install-skill", nargs="?", const=str(DEFAULT_SKILL_DIR), metavar="DIR",
-                   help=f"install the '{SKILL_NAME}' Claude Code skill as DIR/{SKILL_NAME}.md "
-                   f"(default DIR: {DEFAULT_SKILL_DIR}) and exit")
-    add = p.add_argument_group(
-        "adding a server",
-        "--add fetches the server's token over SSH, saves it as tokens/NAME.token next to the config "
-        "and adds a NAME entry to the config, then checks the connection like --ping.")
-    add.add_argument("--add", metavar="NAME", help="add server NAME to the client config and exit")
-    add.add_argument("--ssh", metavar="[USER@]HOST", help="SSH destination to fetch the token from (default: NAME)")
-    add.add_argument("--address", metavar="HOST[:PORT]",
-                     help="where remote-exec-server listens (default: the SSH host name, port 50051)")
-    add.add_argument("-d", "--description", default="", help="what the server offers; shown by --list")
-    add.add_argument("--remote-token-file", metavar="PATH",
-                     help="token file on the server (default: ~/.config/remote-exec/token)")
-    add.add_argument("--no-ping", action="store_true", help="do not check the connection after adding")
-    p.add_argument("--force", action="store_true",
-                   help="with --install-skill: overwrite a modified skill; with --add: replace an existing server")
-    p.add_argument("-v", "--version", action="version", version=f"%(prog)s {__version__}")
-    return p
+app = typer.Typer(
+    name=PROG,
+    help="Run shell commands on remote-exec servers and stream their output, like ssh.",
+    epilog=f"Config: {default_client_config_path()} (override with --config or $REMOTE_EXEC_CONFIG)",
+    no_args_is_help=True,
+    add_completion=False,
+    context_settings={"help_option_names": ["-h", "--help"]},
+    rich_markup_mode="rich",
+)
 
 
-def do_install_skill(directory: str, force: bool) -> int:
+class State:
+    config_path: str | None = None
+
+
+state = State()
+
+
+def _version(value: bool) -> None:
+    if value:
+        out.print(f"{PROG} {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _root(
+    config: Annotated[Optional[str], typer.Option(
+        "--config", "-c", metavar="FILE", help="Client config file.")] = None,
+    version: Annotated[Optional[bool], typer.Option(
+        "--version", "-v", callback=_version, is_eager=True, help="Show the version and exit.")] = None,
+) -> None:
+    state.config_path = config
+
+
+def _config_path() -> Path:
+    return Path(state.config_path).expanduser() if state.config_path else default_client_config_path()
+
+
+def _load_config() -> ClientConfig:
     try:
-        path, status = install_skill(directory, force=force)
-    except SkillExistsError as exc:
-        err(f"error: {exc}")
-        return 1
-    except OSError as exc:
-        err(f"error: cannot install skill: {exc}")
-        return 1
-    if status == "unchanged":
-        print(f"skill already up to date: {path}")
-    else:
-        print(f"skill {status}: {path}")
-        print(f"Claude Code can now use it automatically, or invoke it with /{SKILL_NAME}")
-    return 0
+        return load_client_config(state.config_path)
+    except (ConfigError, SecurityError) as exc:
+        error(str(exc))
+        raise typer.Exit(EXIT_CLIENT_ERROR) from None
 
 
-def do_add(args, parser: argparse.ArgumentParser) -> int:
-    if args.server or args.command:
-        parser.error("--add takes no SERVER or COMMAND")
-    path = Path(args.config).expanduser() if args.config else default_client_config_path()
-    ssh_target = args.ssh or args.add
-    try:
-        server = add_server(path, args.add, ssh_target, address=args.address, description=args.description,
-                            remote_token_file=args.remote_token_file, force=args.force)
-    except (AddServerError, ConfigError, SecurityError) as exc:
-        err(f"error: {exc}")
-        return EXIT_CLIENT_ERROR
-    print(f"added {server.name}: {server.host}:{server.port} (token: {server.token_file}, config: {path})")
-    if args.no_ping:
-        return 0
-    try:
-        endpoint = load_client_config(path).resolve(server.name)
-        return asyncio.run(_ping_only(endpoint, args.connect_timeout))
-    except (RemoteExecError, SecurityError, ConfigError) as exc:
-        err(f"warning: {server.name} was added, but the connection check failed: {exc}")
-        err(f"hint: is remote-exec-server running on {server.host}:{server.port} and reachable from here? "
-            f"Use --address to change the address, then check again with `{PROG} {server.name} --ping`")
-        return EXIT_CLIENT_ERROR
-
-
-async def _ping_only(endpoint, connect_timeout) -> int:
-    async with RemoteExecClient(endpoint, connect_timeout=connect_timeout) as client:
-        return await _ping(client)
+# ---------------------------------------------------------------- run
 
 
 def parse_env(items: list[str]) -> dict[str, str]:
@@ -151,10 +109,6 @@ def parse_env(items: list[str]) -> dict[str, str]:
     return env
 
 
-def err(msg: str) -> None:
-    print(f"{PROG}: {msg}", file=sys.stderr, flush=True)
-
-
 def _write(stream):
     def write(data: bytes) -> None:
         stream.write(data)
@@ -162,103 +116,56 @@ def _write(stream):
     return write
 
 
-def list_servers(config: ClientConfig) -> int:
-    if not config.servers:
-        where = config.path or default_client_config_path()
-        print(f"no servers configured (config: {where})")
-        return 0
-    width = max(len(n) for n in config.servers)
-    for name, ep in config.servers.items():
-        line = f"{name:<{width}}  {ep.address}"
-        if ep.description:
-            line += f"  {ep.description}"
-        print(line)
-    return 0
-
-
-async def _ping(client: RemoteExecClient) -> int:
-    info = await client.server_info()
-    print(f"{client.endpoint.name}: ok host={info.hostname} user={info.user} version={info.version} shell={info.shell}")
-    print(f"  allowed programs: {', '.join(info.allowed_tools) or '(none)'}")
-    print(f"  denied programs:  {', '.join(info.denied_tools) or '(none)'}")
-    return 0
-
-
-async def _execute(client: RemoteExecClient, args, command: str, env: dict[str, str]) -> int:
+async def _execute(client: RemoteExecClient, command: str, cwd, env, timeout, verbose: bool) -> int:
     result = await client.run(
-        command, cwd=args.cwd, env=env, timeout=args.timeout,
+        command, cwd=cwd, env=env, timeout=timeout,
         on_stdout=_write(sys.stdout.buffer), on_stderr=_write(sys.stderr.buffer),
     )
     name = client.endpoint.name
     if result.status == "timeout":
-        err(f"{name}: {result.message or 'command timed out'}; remote process group terminated")
+        error(f"{name}: {result.message or 'command timed out'}; remote process group terminated")
     elif result.status == "error":
-        err(f"{name}: {result.message or 'remote execution failed'}")
+        error(f"{name}: {result.message or 'remote execution failed'}")
     elif result.signal:
-        err(f"{name}: remote command killed by signal {result.signal}")
-    if args.verbose:
+        warning(PROG, f"{name}: remote command killed by signal {result.signal}")
+    if verbose:
         dur = f"{result.duration:.3f}s" if result.duration is not None else "?"
-        err(f"{name}: host={result.hostname} status={result.status} exit_code={result.exit_code} "
-            f"duration={dur} id={result.execution_id}")
+        err.print(f"[dim]{escape(name)}: host={escape(result.hostname or '')} status={result.status} "
+                  f"exit_code={result.exit_code} duration={dur} id={result.execution_id}[/]")
     return result.local_exit_code
 
 
-async def _main_async(args, endpoint, command: str | None, env: dict[str, str]) -> int:
+async def _with_client(endpoint, connect_timeout, action) -> int:
     task = asyncio.current_task()
     loop = asyncio.get_running_loop()
     # SIGTERM (e.g. from an agent's tool timeout) cancels the RPC cleanly so the
     # server kills the remote command right away.
     loop.add_signal_handler(signal.SIGTERM, task.cancel)
-    async with RemoteExecClient(endpoint, connect_timeout=args.connect_timeout) as client:
-        if args.ping:
-            return await _ping(client)
-        return await _execute(client, args, command, env)
+    async with RemoteExecClient(endpoint, connect_timeout=connect_timeout) as client:
+        return await action(client)
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_intermixed_args(argv)
-    if args.install_skill:
-        return do_install_skill(args.install_skill, args.force)
-    if args.add:
-        return do_add(args, parser)
-
+def _call(config: ClientConfig, target: str, endpoint, connect_timeout, action) -> int:
+    """Run ``action(client)`` and map failures to exit codes and messages."""
     try:
-        config = load_client_config(args.config)
-        if args.list:
-            return list_servers(config)
-        if not args.server:
-            parser.error("missing SERVER")
-        command = " ".join(args.command)
-        if not args.ping and not command.strip():
-            parser.error("missing COMMAND")
-        if args.timeout is not None and args.timeout <= 0:
-            parser.error("--timeout must be > 0")
-        env = parse_env(args.env)
-        endpoint = config.resolve(args.server)
-    except (ConfigError, SecurityError) as exc:
-        err(f"error: {exc}")
-        return EXIT_CLIENT_ERROR
-
-    try:
-        return asyncio.run(_main_async(args, endpoint, command, env))
+        return asyncio.run(_with_client(endpoint, connect_timeout, action))
     except KeyboardInterrupt:
-        err("interrupted; remote command cancelled")
+        error("interrupted; remote command cancelled")
         return EXIT_INTERRUPTED
     except asyncio.CancelledError:
-        err("terminated; remote command cancelled")
+        error("terminated; remote command cancelled")
         return 128 + signal.SIGTERM
     except ServerUnavailable as exc:
-        hint = ""
-        if args.server not in config.servers and not any(c in args.server for c in ".:"):
-            hint = f" ('{args.server}' is not a configured server name; config: {config.path or default_client_config_path()})"
-        err(f"error: {exc}{hint}")
+        error(str(exc))
+        if target not in config.servers and not any(c in target for c in ".:"):
+            hint(f"'{target}' is not a configured server name (see `{PROG} list`; "
+                 f"config: {config.path or default_client_config_path()})")
         return EXIT_CLIENT_ERROR
     except CommandRejected as exc:
-        err(f"error: {exc}")
+        error(str(exc))
         return EXIT_REJECTED
     except (RemoteExecError, SecurityError) as exc:
-        err(f"error: {exc}")
+        error(str(exc))
         return EXIT_CLIENT_ERROR
     except BrokenPipeError:
         # Local stdout closed (e.g. piped into `head`); the RPC was cancelled.
@@ -267,6 +174,206 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             pass
         return 141
+
+
+ARG_SERVER = typer.Argument(metavar="SERVER", show_default=False,
+                            help="Server name from the config (see `list`), or HOST[:PORT] (default port 50051).")
+OPT_CONNECT_TIMEOUT = typer.Option("--connect-timeout", metavar="SECONDS",
+                                   help="Max wait for the server to accept the request [dim](default: 10)[/]")
+
+
+@app.command(epilog=EXIT_STATUS_HELP)
+def run(
+    server: Annotated[str, ARG_SERVER],
+    command: Annotated[list[str], typer.Argument(
+        metavar="COMMAND", show_default=False,
+        help="Command line, run as `bash -c COMMAND` on the server; several words are joined with spaces "
+             "(like ssh). Put `--` before words that start with '-'.")],
+    cwd: Annotated[Optional[str], typer.Option(
+        "--cwd", "-C", metavar="DIR", help="Remote working directory (absolute, or '~/...' quoted).")] = None,
+    env: Annotated[Optional[list[str]], typer.Option(
+        "--env", "-e", metavar="KEY=VALUE",
+        help="Set a remote environment variable (repeatable); a bare KEY copies the local value.")] = None,
+    timeout: Annotated[Optional[float], typer.Option(
+        "--timeout", "-t", metavar="SECONDS", help="Kill the remote command (and its children) after SECONDS.")] = None,
+    connect_timeout: Annotated[Optional[float], OPT_CONNECT_TIMEOUT] = None,
+    verbose: Annotated[bool, typer.Option("--verbose", help="Print an execution summary to stderr.")] = False,
+) -> None:
+    """Run COMMAND on SERVER, streaming its stdout/stderr; exits with the remote exit status.
+
+    Examples:
+
+      remote-exec-client run fpga01 --cwd /home/user/proj "vivado -mode batch -source build.tcl"
+
+      remote-exec-client run gpu01 -e CUDA_VISIBLE_DEVICES=0 --timeout 600 "python train.py"
+
+      remote-exec-client run gpu01 -- nvidia-smi -L
+    """
+    config = _load_config()
+    line = " ".join(command)
+    if not line.strip():
+        error("empty COMMAND")
+        raise typer.Exit(2)
+    if timeout is not None and timeout <= 0:
+        error("--timeout must be > 0")
+        raise typer.Exit(2)
+    try:
+        environment = parse_env(env or [])
+        endpoint = config.resolve(server)
+    except (ConfigError, SecurityError) as exc:
+        error(str(exc))
+        raise typer.Exit(EXIT_CLIENT_ERROR) from None
+    raise typer.Exit(_call(config, server, endpoint, connect_timeout,
+                           lambda c: _execute(c, line, cwd, environment, timeout, verbose)))
+
+
+# ---------------------------------------------------------------- list / ping
+
+
+@app.command("list")
+def list_servers() -> None:
+    """List the configured servers and what they offer."""
+    config = _load_config()
+    if not config.servers:
+        out.print(f"No servers configured [dim](config: {escape(str(config.path or default_client_config_path()))})[/]")
+        out.print(f"Add one with: {PROG} add NAME --ssh [USER@]HOST -d \"what it offers\"")
+        return
+    if not out.is_terminal:
+        # Plain aligned columns for scripts and agents.
+        width = max(len(n) for n in config.servers)
+        for name, ep in config.servers.items():
+            out.print(escape(f"{name:<{width}}  {ep.address}" + (f"  {ep.description}" if ep.description else "")))
+        return
+    table = Table(box=None, header_style="bold", pad_edge=False)
+    table.add_column("NAME", style="cyan", no_wrap=True)
+    table.add_column("ADDRESS", no_wrap=True)
+    table.add_column("DESCRIPTION")
+    for name, ep in config.servers.items():
+        table.add_row(escape(name), escape(ep.address), escape(ep.description))
+    out.print(table)
+
+
+async def _ping(client: RemoteExecClient) -> int:
+    info = await client.server_info()
+    ep = client.endpoint
+    where = "" if ep.name == ep.address else f" ({escape(ep.address)})"
+    success(f"[bold]{escape(ep.name)}[/]: reachable{where}")
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style="bold", no_wrap=True)
+    grid.add_column(overflow="fold")
+    grid.add_row("  host", escape(info.hostname))
+    grid.add_row("  user", escape(info.user))
+    grid.add_row("  version", escape(info.version))
+    grid.add_row("  shell", escape(info.shell))
+    grid.add_row("  allowed programs", escape(", ".join(info.allowed_tools) or "(none)"))
+    grid.add_row("  denied programs", escape(", ".join(info.denied_tools) or "(none)"))
+    out.print(grid)
+    return 0
+
+
+@app.command()
+def ping(
+    server: Annotated[str, ARG_SERVER],
+    connect_timeout: Annotated[Optional[float], OPT_CONNECT_TIMEOUT] = None,
+) -> None:
+    """Check that SERVER is reachable and accepts the token; show its user, shell and allowed programs."""
+    config = _load_config()
+    try:
+        endpoint = config.resolve(server)
+    except (ConfigError, SecurityError) as exc:
+        error(str(exc))
+        raise typer.Exit(EXIT_CLIENT_ERROR) from None
+    raise typer.Exit(_call(config, server, endpoint, connect_timeout, _ping))
+
+
+# ---------------------------------------------------------------- add
+
+
+@app.command()
+def add(
+    name: Annotated[str, typer.Argument(metavar="NAME", show_default=False,
+                                        help="Name for the server in the client config.")],
+    ssh: Annotated[Optional[str], typer.Option(
+        "--ssh", metavar="[USER@]HOST", help="SSH destination to fetch the token from [dim](default: NAME)[/]")] = None,
+    address: Annotated[Optional[str], typer.Option(
+        "--address", metavar="HOST[:PORT]",
+        help="Where remote-exec-server listens [dim](default: the SSH host name, port 50051)[/]")] = None,
+    description: Annotated[str, typer.Option(
+        "--description", "-d", help="What the server offers; shown by `list` and used by Claude to pick a server.",
+        show_default=False)] = "",
+    remote_token_file: Annotated[Optional[str], typer.Option(
+        "--remote-token-file", metavar="PATH",
+        help="Token file on the server [dim](default: ~/.config/remote-exec/token)[/]")] = None,
+    force: Annotated[bool, typer.Option("--force", help="Replace an existing server with the same NAME.")] = False,
+    no_ping: Annotated[bool, typer.Option("--no-ping", help="Do not check the connection after adding.")] = False,
+    connect_timeout: Annotated[Optional[float], OPT_CONNECT_TIMEOUT] = None,
+) -> None:
+    """Add a server: fetch its token over SSH and write the client config.
+
+    The token is saved as tokens/NAME.token (mode 600) next to the config, the
+    entry is added without touching existing comments, and the connection is
+    checked like `ping`.
+
+    Example:  remote-exec-client add gpu01 --ssh user@gpu01.example.com -d "GPU computation (CUDA)"
+    """
+    path = _config_path()
+    try:
+        # No spinner here: ssh may prompt for a password or a host key confirmation.
+        server = add_server(path, name, ssh or name, address=address, description=description,
+                            remote_token_file=remote_token_file, force=force)
+    except (AddServerError, ConfigError, SecurityError) as exc:
+        error(str(exc))
+        raise typer.Exit(EXIT_CLIENT_ERROR) from None
+    success(f"Added [bold]{escape(server.name)}[/] → {escape(server.host)}:{server.port}")
+    out.print(f"  token:  {escape(server.token_file)}")
+    out.print(f"  config: {escape(str(path))}")
+    if no_ping:
+        return
+    try:
+        endpoint = load_client_config(path).resolve(server.name)
+        code = asyncio.run(_with_client(endpoint, connect_timeout, _ping))
+    except (RemoteExecError, SecurityError, ConfigError) as exc:
+        warning(PROG, f"{server.name} was added, but the connection check failed: {exc}")
+        hint(f"is remote-exec-server running on {server.host}:{server.port} and reachable from here? "
+             f"Use --address to change the address, then check again with `{PROG} ping {server.name}`")
+        raise typer.Exit(EXIT_CLIENT_ERROR) from None
+    raise typer.Exit(code)
+
+
+# ---------------------------------------------------------------- install-skill
+
+
+@app.command("install-skill")
+def install_skill_cmd(
+    directory: Annotated[Optional[str], typer.Argument(
+        metavar="[DIR]", show_default=False, help=f"Target directory [dim](default: {DEFAULT_SKILL_DIR})[/]")] = None,
+    force: Annotated[bool, typer.Option("--force", help="Overwrite a locally modified copy.")] = False,
+) -> None:
+    try:
+        path, status = install_skill(directory or str(DEFAULT_SKILL_DIR), force=force)
+    except SkillExistsError as exc:
+        error(str(exc))
+        raise typer.Exit(1) from None
+    except OSError as exc:
+        error(f"cannot install skill: {exc}")
+        raise typer.Exit(1) from None
+    if status == "unchanged":
+        success(f"Skill already up to date: {escape(str(path))}")
+    else:
+        success(f"Skill {status}: {escape(str(path))}")
+        out.print(f"Claude Code can now use it automatically, or invoke it with /{SKILL_NAME}")
+
+
+install_skill_cmd.__doc__ = f"Install the '{SKILL_NAME}' Claude Code skill so Claude can use this tool."
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        app(args=argv, prog_name=PROG)
+    except SystemExit as exc:
+        code = exc.code
+        return code if isinstance(code, int) else (0 if code is None else 1)
+    return 0
 
 
 if __name__ == "__main__":

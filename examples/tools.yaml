@@ -1,6 +1,6 @@
 # remote-exec-server tools policy.
 # Default location: ~/.config/remote-exec/tools.yaml of the server user
-# (or `remote-exec-server --tools FILE`, or `tools:` in server.yaml).
+# (or `remote-exec-server start --tools FILE`, or `tools:` in server.yaml).
 # Changes are picked up automatically; no restart needed.
 #
 # Every program a command would start is checked: each part of pipelines and

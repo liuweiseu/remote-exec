@@ -19,28 +19,29 @@ uv tool install git+https://github.com/liuweiseu/remote-exec.git   # 从 GitHub 
 
 ## 快速上手
 
-**1. 在远程服务器上**启动 server。首次启动时会在 `~/.config/remote-exec/token` 生成随机 token，
-client 必须提供它才能连接。
+**1. 在远程服务器上**启动 server。它在后台运行，监听 `0.0.0.0:50051`；首次启动时会在
+`~/.config/remote-exec/token` 生成随机 token，client 必须提供它才能连接。
 
 ```bash
-remote-exec-server --host 0.0.0.0 -D      # -D：在后台运行
-remote-exec-server --status               # 查看是否在运行；--stop 停止
+remote-exec-server start          # 可选：--host、--port、--foreground、--log-file 等
+remote-exec-server status         # 查看是否在运行
+remote-exec-server stop
 ```
 
 **2. 在本地机器上**注册这台 server。它会通过 SSH 取回 token（因此需要能 SSH 登录这台 server），
 并自动写好 `~/.config/remote-exec/config.yaml`：
 
 ```bash
-remote-exec-client --add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
+remote-exec-client add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
 ```
 
 **3. 执行命令：**
 
 ```bash
-remote-exec-client --list                                # 列出已配置的 server
-remote-exec-client gpu01 "nvidia-smi"
-remote-exec-client gpu01 --cwd '~/project' --timeout 600 -e PYTHONUNBUFFERED=1 "python train.py"
-echo $?                                                  # 远程命令的退出码
+remote-exec-client list                                      # 列出已配置的 server
+remote-exec-client run gpu01 "nvidia-smi"
+remote-exec-client run gpu01 --cwd '~/project' --timeout 600 -e PYTHONUNBUFFERED=1 "python train.py"
+echo $?                                                        # 远程命令的退出码
 ```
 
 `'~/...'` 要加引号，这样 `~` 才会在 server 上展开，而不是在本地展开。
@@ -51,10 +52,10 @@ echo $?                                                  # 远程命令的退出
 ## 配合 Claude Code 使用
 
 ```bash
-remote-exec-client --install-skill
+remote-exec-client install-skill
 ```
 
-之后 Claude 能通过 `remote-exec-client --list` 发现已配置的 server，并在上面执行命令。
+之后 Claude 能通过 `remote-exec-client list` 发现已配置的 server，并在上面执行命令。
 
 ## 更多
 

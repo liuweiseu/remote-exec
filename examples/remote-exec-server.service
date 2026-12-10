@@ -6,7 +6,7 @@
 #   install -m 644 remote-exec-server.service /etc/systemd/system/
 #   install -d -o builder -m 700 /etc/remote-exec
 #   (the token file /etc/remote-exec/token is created on first start;
-#    clients fetch it with `remote-exec-client --add NAME --ssh HOST
+#    clients fetch it with `remote-exec-client add NAME --ssh HOST
 #    --remote-token-file /etc/remote-exec/token`)
 #   systemctl daemon-reload
 #   systemctl enable --now remote-exec-server
@@ -18,7 +18,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# Keep the server in the foreground: do NOT add --daemon to ExecStart.
+# `start --foreground`: systemd expects the process to stay in the foreground
+# (`start` alone would detach and systemd would consider the service stopped).
 Type=simple
 # Never run as root: commands execute with this user's privileges.
 User=builder
@@ -32,13 +33,13 @@ WorkingDirectory=/home/builder
 # EnvironmentFile=-/etc/remote-exec/environment
 
 # host / port / auth / logging on the command line ...
-ExecStart=/home/builder/.local/bin/remote-exec-server \
+ExecStart=/home/builder/.local/bin/remote-exec-server start --foreground \
     --host 0.0.0.0 \
     --port 50051 \
     --token-file /etc/remote-exec/token \
     --log-level INFO
 # ... or everything in a config file:
-# ExecStart=/home/builder/.local/bin/remote-exec-server --config /etc/remote-exec/server.yaml
+# ExecStart=/home/builder/.local/bin/remote-exec-server start --foreground --config /etc/remote-exec/server.yaml
 # Add `--log-file /var/log/remote-exec/server.log` to also log to a file
 # (stderr already goes to the journal).
 

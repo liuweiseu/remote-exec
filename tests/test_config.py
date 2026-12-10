@@ -105,48 +105,55 @@ def test_split_host_port(value, expected):
 # ---------------------------------------------------------------- server CLI settings
 
 
-def settings_for(argv):
-    args = server_cli.build_parser().parse_args(argv)
-    return server_cli.resolve_settings(args)
+def settings_for(**options):
+    """Settings for `remote-exec-server start` with these options (start_args() keyword names)."""
+    return server_cli.resolve_settings(server_cli.start_args(**options))
 
 
 def test_server_default_port_and_host():
-    settings, _ = settings_for([])
+    settings, _ = settings_for()
     assert settings.port == 50051
-    assert settings.host == "127.0.0.1"
+    assert settings.host == "0.0.0.0"  # `start` serves other machines by default (token is mandatory)
+
+
+def test_start_option_names_match_the_command():
+    import inspect
+
+    params = set(inspect.signature(server_cli.start).parameters) - {"foreground"}
+    assert params == set(server_cli.START_OPTIONS)
 
 
 def test_server_custom_port():
-    settings, _ = settings_for(["--port", "50052"])
+    settings, _ = settings_for(port=50052)
     assert settings.port == 50052
 
 
 def test_server_listen():
-    settings, _ = settings_for(["--listen", "0.0.0.0:6000"])
+    settings, _ = settings_for(listen="0.0.0.0:6000")
     assert (settings.host, settings.port) == ("0.0.0.0", 6000)
     with pytest.raises(ConfigError):
-        settings_for(["--listen", "0.0.0.0:6000", "--port", "1"])
+        settings_for(listen="0.0.0.0:6000", port=1)
 
 
 def test_server_config_file_and_override(tmp_path):
     tok = write(tmp_path, "tok123\n", "token")
     cfg = write(tmp_path, f"host: 0.0.0.0\nport: 6001\ntoken_file: {tok}\nmax_concurrent: 4\n", "server.yaml")
-    settings, _ = settings_for(["--config", str(cfg)])
+    settings, _ = settings_for(config=str(cfg))
     assert (settings.host, settings.port, settings.token, settings.max_concurrent) == ("0.0.0.0", 6001, "tok123", 4)
-    settings, _ = settings_for(["--config", str(cfg), "--port", "6002"])
+    settings, _ = settings_for(config=str(cfg), port=6002)
     assert (settings.host, settings.port) == ("0.0.0.0", 6002)
 
 
 def test_default_command_log_location(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.chdir(tmp_path)
-    settings, _ = settings_for(["--port", "6000"])  # foreground: current directory, as before
+    settings, _ = settings_for(port=6000)  # foreground: current directory, as before
     assert settings.command_log == str(tmp_path / "remote-exec-commands.log")
-    settings, _ = settings_for(["--port", "6000", "--daemon"])  # background: with the other daemon files
+    settings, _ = settings_for(port=6000, daemon=True)  # background: with the other daemon files
     assert settings.command_log == str(tmp_path / "state" / "remote-exec" / "commands-6000.log")
-    settings, _ = settings_for(["--daemon", "--command-log", "my.log"])  # explicit path wins
+    settings, _ = settings_for(daemon=True, command_log="my.log")  # explicit path wins
     assert settings.command_log == str(tmp_path / "my.log")
-    settings, _ = settings_for(["--daemon", "--no-command-log"])
+    settings, _ = settings_for(daemon=True, no_command_log=True)
     assert settings.command_log is None
 
 
@@ -157,48 +164,47 @@ def test_server_config_unknown_key(tmp_path):
 
 def test_token_file_generated_when_missing(tmp_path, caplog):
     tok = tmp_path / "sub" / "token"
-    settings, _ = settings_for(["--host", "0.0.0.0", "--token-file", str(tok)])
+    settings, _ = settings_for(token_file=str(tok))
     assert tok.exists() and (tok.stat().st_mode & 0o777) == 0o600
     assert settings.token == tok.read_text().strip() and len(settings.token) == 64
     assert settings.token not in caplog.text  # only the path is logged
-    again, _ = settings_for(["--token-file", str(tok)])
+    again, _ = settings_for(token_file=str(tok))
     assert again.token == settings.token  # existing token is reused, not replaced
 
 
 def test_default_token_file(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    settings, _ = settings_for([])  # loopback too: a token is always required
+    settings, _ = settings_for(host="127.0.0.1")  # loopback too: a token is always required
     default = tmp_path / ".config" / "remote-exec" / "token"
     assert settings.token == default.read_text().strip()
 
 
 def test_public_bind_with_token_ok(tmp_path):
     tok = write(tmp_path, "abc", "token")
-    settings, opts = settings_for(["--host", "0.0.0.0", "--token-file", str(tok)])
+    settings, opts = settings_for(token_file=str(tok))
     assert settings.token == "abc"
     server_cli.check_safety(settings, opts)
 
 
 def test_check_safety_requires_token():
-    settings, opts = settings_for([])
+    settings, opts = settings_for()
     settings.token = None
     with pytest.raises(SecurityError, match="token"):
         server_cli.check_safety(settings, opts)
 
 
 def test_insecure_no_auth_removed(tmp_path, capsys):
-    assert server_cli.main(["--host", "0.0.0.0", "--insecure-no-auth"]) == 2
-    assert "was removed" in capsys.readouterr().err
+    assert server_cli.main(["start", "--insecure-no-auth"]) == 2  # no longer an option
     with pytest.raises(ConfigError, match="was removed"):
         load_server_config(write(tmp_path, "insecure_no_auth: true\n", "server.yaml"))
 
 
 def test_refuse_root(monkeypatch):
     monkeypatch.setattr(server_cli.os, "geteuid", lambda: 0)
-    settings, opts = settings_for([])
+    settings, opts = settings_for()
     with pytest.raises(SecurityError, match="root"):
         server_cli.check_safety(settings, opts)
-    settings, opts = settings_for(["--allow-root"])
+    settings, opts = settings_for(allow_root=True)
     server_cli.check_safety(settings, opts)
 
 

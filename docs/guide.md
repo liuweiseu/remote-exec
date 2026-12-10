@@ -14,13 +14,13 @@ Questa on an FPGA box, CUDA GPUs, licensed tools, large datasets.
 `remote-exec` extends the agent's *tool execution* to those servers:
 
 ```bash
-remote-exec-client fpga01 --cwd /home/user/project "vivado -mode batch -source build.tcl"
+remote-exec-client run fpga01 --cwd /home/user/project "vivado -mode batch -source build.tcl"
 echo $?    # exit code of the remote vivado run
 ```
 
 The remote execution layer is **agent-independent**. It contains no AI/LLM logic
 and works the same for agents, shell scripts, CI and humans. Claude Code is just
-one consumer (`remote-exec-client --install-skill`, see [Claude Code integration](#14-claude-code-integration)).
+one consumer (`remote-exec-client install-skill`, see [Claude Code integration](#14-claude-code-integration)).
 
 ## 2. Architecture
 
@@ -50,17 +50,18 @@ src/remote_exec/
     v1/                 generated protobuf/gRPC code (committed)
     executor.py         subprocess management (no gRPC dependency)
     server.py           gRPC servicer, validation, audit log, lifecycle
-    server_cli.py       remote-exec-server entry point
-    daemon.py           --daemon / --stop / --status (pid file, detaching)
+    server_cli.py       remote-exec-server entry point (typer)
+    daemon.py           background start / stop / status (pid file, detaching)
+    ui.py               rich terminal output shared by both commands
     client.py           async client library
-    client_cli.py       remote-exec-client entry point
-    add_server.py       --add: fetch a token over SSH, add a server to the config
+    client_cli.py       remote-exec-client entry point (typer)
+    add_server.py       add: fetch a token over SSH, add a server to the config
     config.py           client/server config loading
     security.py         token auth interceptor, TLS credentials
     policy.py           tools.yaml allow/deny policy and command analysis
     cmdlog.py           command log (commands + output), size-based rotation of both log files
-    skill.py            --install-skill implementation
-    claude_skill.md     Claude Code skill text (installed by --install-skill)
+    skill.py            install-skill implementation
+    claude_skill.md     Claude Code skill text (installed by install-skill)
 tests/                  unit + localhost integration tests
 examples/               config.yaml, server.yaml, systemd unit
 scripts/gen_proto.sh    protobuf code generation
@@ -116,14 +117,15 @@ unrelated project); the import package and command names stay `remote_exec` /
 `remote-exec-*`.
 
 ```bash
-remote-exec-server --port 50051          # on the remote server
-remote-exec-client fpga01 "hostname"     # on the local machine
-remote-exec-client --install-skill       # optional: let Claude Code use it (see §14)
+remote-exec-server start                                  # on the remote server
+remote-exec-client add fpga01 --ssh user@fpga01.example.local   # on the local machine
+remote-exec-client run fpga01 "hostname"
+remote-exec-client install-skill                          # optional: let Claude Code use it (see §14)
 ```
 
 `fpga01` is a server name defined in the client config file
 (`~/.config/remote-exec/config.yaml`), which maps it to a host and port; see
-[§9 Client configuration](#9-client-configuration). `remote-exec-client --list`
+[§9 Client configuration](#9-client-configuration). `remote-exec-client list`
 shows all configured names and their addresses.
 
 ## 5. Development environment
@@ -155,43 +157,62 @@ If you upgrade `grpcio-tools`, keep the `grpcio`/`protobuf` lower bounds in
 
 ## 7. Server startup
 
+`remote-exec-server` has four commands; `remote-exec-server COMMAND --help`
+lists all options.
+
+| command | what it does |
+|---|---|
+| `start` | start the server, **in the background** by default (`--foreground` / `-f` to stay attached) |
+| `stop` | stop the background server; running commands are terminated |
+| `status` | show whether the background server is running (exit 0) or not (exit 3) |
+| `generate-token` | create a new token file, e.g. to rotate the token with `--force` |
+
 ```bash
-remote-exec-server                       # 127.0.0.1:50051, local only
-remote-exec-server --host 0.0.0.0        # serve other machines
-remote-exec-server --host 0.0.0.0 --token-file /etc/remote-exec/token
-remote-exec-server --config /etc/remote-exec/server.yaml
-remote-exec-server --generate-token --force   # rotate the token (old clients are locked out)
+remote-exec-server start                          # 0.0.0.0:50051, in the background
+remote-exec-server start --host 127.0.0.1         # this machine only
+remote-exec-server start --port 50052 --log-file ~/server.log
+remote-exec-server start --config /etc/remote-exec/server.yaml
+remote-exec-server start --foreground             # stay attached (systemd, debugging)
+remote-exec-server status
+remote-exec-server stop
+remote-exec-server generate-token --force         # rotate the token (old clients are locked out)
 ```
+
+When the server is up, `start` prints a summary: listening address, PID, whether
+traffic is encrypted, the token file, the log files, and the commands to connect
+a client and to stop the server. Raw log lines go to the server log, not the
+terminal.
 
 Safety rules enforced at startup:
 
-- **Default bind address is `127.0.0.1`**. Because the service is remote code
-  execution, it must never be exposed by accident. To serve other machines you
-  set `--host` explicitly.
+- **Default bind address is `0.0.0.0`** (all interfaces), so the server is
+  reachable from other machines. Use `--host 127.0.0.1` for this machine only,
+  or the address of a private interface (Tailscale/WireGuard) to limit exposure.
 - **A bearer token is always required**, on loopback too. The token file is
   `--token-file` (default `~/.config/remote-exec/token`); if it does not exist,
   the server creates it with a random 256-bit token (mode 600) and logs only
-  the path. Clients fetch it with `remote-exec-client --add` (§9). There is no
+  the path. Clients fetch it with `remote-exec-client add` (§9). There is no
   way to turn authentication off; mTLS can be added on top.
 - **Refuses to run as root** unless you pass `--allow-root`.
-- Warns when TLS is off on a non-loopback address.
+- Warns when TLS is off on a non-loopback address (the summary shows
+  "Encryption: off").
 
-Other options: `--shell` (default `/bin/bash`), `--max-concurrent` (32),
-`--max-timeout`, `--kill-grace` (5s), `--log-level`, `--log-file`. See
-`remote-exec-server --help` and [examples/server.yaml](../examples/server.yaml).
+Other options of `start`: `--shell` (default `/bin/bash`), `--max-concurrent`
+(32), `--max-timeout`, `--kill-grace` (5s), `--log-level`, `--log-file`. See
+`remote-exec-server start --help` and [examples/server.yaml](../examples/server.yaml).
 
 ### Background mode
 
-By default the server runs in the foreground (needed under systemd, see §12).
-To run it in the background from a shell:
+`start` runs the server in the background unless you pass `--foreground`
+(which is what systemd needs, see §12).
 
 ```bash
-remote-exec-server --host 0.0.0.0 -D     # --daemon
-remote-exec-server --status              # exit 0 = running, 3 = not running
-remote-exec-server --stop                # SIGTERM; running commands are terminated
+remote-exec-server start               # returns once the server is listening
+remote-exec-server status              # exit 0 = running, 3 = not running
+remote-exec-server stop                # SIGTERM; running commands are terminated
 ```
 
-- `-D` checks the configuration (token, `tools.yaml`, command log) in the
+- `start` checks the configuration (token, `tools.yaml`, command log) in the
   foreground, then detaches (new session, no terminal). It returns only once
   the server is listening, so errors such as a port already in use are still
   printed and give a non-zero exit status.
@@ -201,15 +222,15 @@ remote-exec-server --stop                # SIGTERM; running commands are termina
   | file | content | other location |
   |---|---|---|
   | `server-PORT.pid` | PID | `--pid-file` / `pid_file:` |
-  | `server-PORT.log` | server log incl. audit records, starting with the messages printed before detaching (e.g. a newly generated token file) | `--log-file` / `log_file:` |
+  | `server-PORT.log` | server log incl. audit records, starting with the messages logged before detaching (e.g. a newly generated token file) | `--log-file` / `log_file:` |
   | `commands-PORT.log` | command log: every command and its output (see below) | `--command-log` / `command_log:` |
 
   Follow the server with `tail -f ~/.local/state/remote-exec/server-50051.log`.
   Both logs are rotated by size as described under "Command log" below.
-- `--stop` and `--status` find the server through its pid file, so pass the
-  same `--port`/`--listen`/`--config`/`--pid-file` you started it with.
-  Several servers on different ports can run side by side.
-- `--stop` waits until the server has exited (up to `--kill-grace` + 15 s).
+- `stop` and `status` find the server through its pid file, so pass the same
+  `--port`/`--listen`/`--config`/`--pid-file` you started it with. Several
+  servers on different ports can run side by side.
+- `stop` waits until the server has exited (up to `--kill-grace` + 15 s).
   A pid file left by a crashed server is ignored, and a PID reused by an
   unrelated process is never signalled.
 - The working directory is not changed: commands sent without `--cwd` run
@@ -241,7 +262,7 @@ deny: [ssh]         # deny wins if a program matches both lists
   `echo`, `export`, `test`, ...) never need to be in `allow`.
 - **Rejections:** a rejected command is not started. The client exits with
   **126** and prints the reason, and the audit log records it.
-  `remote-exec-client SERVER --ping` shows the active lists.
+  `remote-exec-client ping SERVER` shows the active lists.
 - **Reloading:** edits take effect on the next command, with no restart. An
   invalid file is rejected at startup; if a later edit breaks the file, the
   previous policy stays active and an error is logged.
@@ -255,7 +276,7 @@ deny: [ssh]         # deny wins if a program matches both lists
 The server writes every command it runs, together with its output, to a
 command log. By default that is `remote-exec-commands.log` in **the directory
 the server was started from** (under systemd, the unit's `WorkingDirectory=`),
-or `~/.local/state/remote-exec/commands-PORT.log` with `--daemon`. Each line
+or `~/.local/state/remote-exec/commands-PORT.log` in the background (default). Each line
 carries the execution id, so concurrent commands can be told apart:
 
 ```
@@ -268,7 +289,7 @@ carries the execution id, so concurrent commands can be told apart:
 
 - **Rotation:** when the file would exceed **10 MB**, it is renamed to
   `remote-exec-commands.<YYYYmmdd-HHMMSS>.log` and a new file is started.
-  The server log file (`--log-file`, or the default file with `--daemon`) is
+  The server log file (`--log-file`, or the default file in the background) is
   rotated the same way, with the same size limit and retention.
 - **Retention:** rotated files are **all kept** by default; use
   `--command-log-keep N` to keep only the newest N, since long tool output can
@@ -289,9 +310,9 @@ carries the execution id, so concurrent commands can be told apart:
 The default port is **50051**. Change it with any of:
 
 ```bash
-remote-exec-server --port 50052
-remote-exec-server --host 0.0.0.0 --port 50052
-remote-exec-server --listen 0.0.0.0:50052        # same thing, one option
+remote-exec-server start --port 50052
+remote-exec-server start --host 0.0.0.0 --port 50052
+remote-exec-server start --listen 0.0.0.0:50052        # same thing, one option
 ```
 
 or `port:` / `listen:` in the server config file. CLI options override the file.
@@ -317,24 +338,24 @@ servers:
     port: 50052
 ```
 
-`remote-exec-client fpga01 ...` connects to `fpga01.example.local:50052` and
+`remote-exec-client run fpga01 ...` connects to `fpga01.example.local:50052` and
 `gpu01` to `gpu01.example.local:50051`. A target that is not in the config is
-treated as `HOST[:PORT]`, for example `remote-exec-client 10.0.0.5 hostname`.
+treated as `HOST[:PORT]`, for example `remote-exec-client run 10.0.0.5 hostname`.
 Per-server keys: `host`, `port`, `description`, `token`, `token_file`, `tls`,
 `ca_cert`, `client_cert`, `client_key`, `tls_server_name`, `connect_timeout`.
 Unknown keys are rejected so a typo can't silently disable a setting.
 `$REMOTE_EXEC_TOKEN` is used when no token is configured.
 
-`remote-exec-client --list` shows the configured servers and
-`remote-exec-client fpga01 --ping` checks connectivity.
+`remote-exec-client list` shows the configured servers and
+`remote-exec-client ping fpga01` checks connectivity.
 
-### Adding a server with `--add`
+### Adding a server with `add`
 
 Instead of copying tokens and editing YAML by hand, let the client do it over
 SSH:
 
 ```bash
-remote-exec-client --add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
+remote-exec-client add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
 ```
 
 This:
@@ -347,21 +368,21 @@ This:
    config (created with mode 600 if missing). The file is edited as text, so
    existing comments and formatting are kept; a symlinked config is updated in
    place.
-3. checks the connection like `--ping`. If that fails the entry is kept and the
+3. checks the connection like `ping`. If that fails the entry is kept and the
    client exits with 255; fix the server or address, then run
-   `remote-exec-client gpu01 --ping`.
+   `remote-exec-client ping gpu01`.
 
 | option | meaning |
 |---|---|
-| `--ssh [USER@]HOST` | SSH destination; default: the server name, so `--add gpu01` uses `ssh gpu01` (handy with `~/.ssh/config` aliases) |
+| `--ssh [USER@]HOST` | SSH destination; default: the server name, so `add gpu01` uses `ssh gpu01` (handy with `~/.ssh/config` aliases) |
 | `--address HOST[:PORT]` | where `remote-exec-server` listens; default: the host SSH resolves the destination to (`ssh -G`), port 50051 |
-| `-d, --description TEXT` | shown by `--list`, and what Claude reads to pick a server |
+| `-d, --description TEXT` | shown by `list`, and what Claude reads to pick a server |
 | `--remote-token-file PATH` | token file on the server; default `~/.config/remote-exec/token` |
 | `--no-ping` | skip the connection check, e.g. when the server is not started yet |
 | `--force` | replace an existing entry with the same name (default: refuse) |
 
 The server must have been started once, so that its token file exists.
-`--add` does not configure TLS: for TLS/mTLS servers add `tls`, `ca_cert`, etc.
+`add` does not configure TLS: for TLS/mTLS servers add `tls`, `ca_cert`, etc.
 to the entry afterwards.
 
 ### One token per server
@@ -380,7 +401,7 @@ servers:
     token_file: ~/.config/remote-exec/tokens/gpu01.token
 ```
 
-`remote-exec-client fpga01 ...` then sends only `fpga01.token`, and only to
+`remote-exec-client run fpga01 ...` then sends only `fpga01.token`, and only to
 fpga01. Separate tokens limit the damage if one leaks: it can be rotated on
 that server without touching the others.
 
@@ -392,8 +413,8 @@ mkdir -p ~/.config/remote-exec/tokens && chmod 700 ~/.config/remote-exec/tokens
   ssh fpga01 cat ~/.config/remote-exec/token > ~/.config/remote-exec/tokens/fpga01.token
   ssh gpu01  cat ~/.config/remote-exec/token > ~/.config/remote-exec/tokens/gpu01.token
 )
-remote-exec-client fpga01 --ping     # "authentication failed" = token mismatch
-remote-exec-client gpu01 --ping
+remote-exec-client ping fpga01     # "authentication failed" = token mismatch
+remote-exec-client ping gpu01
 ```
 
 For each server the client takes the first token it finds, in this order:
@@ -427,11 +448,11 @@ token files.
 ## 10. Command execution
 
 ```bash
-remote-exec-client acme2 "hostname"
-remote-exec-client gpu01 "nvidia-smi"
-remote-exec-client acme2 --cwd /home/user/project "python test.py"
-remote-exec-client fpga01 --env FPGA_PART=xcvu37p --env BUILD_MODE=release "./build.sh"
-remote-exec-client gpu01 --timeout 60 -- ls -la /data   # unquoted words joined like ssh
+remote-exec-client run acme2 "hostname"
+remote-exec-client run gpu01 "nvidia-smi"
+remote-exec-client run acme2 --cwd /home/user/project "python test.py"
+remote-exec-client run fpga01 --env FPGA_PART=xcvu37p --env BUILD_MODE=release "./build.sh"
+remote-exec-client run gpu01 --timeout 60 -- ls -la /data   # unquoted words joined like ssh
 ```
 
 - The command runs as `bash -c "<command>"` on the server, with stdin set to
@@ -493,27 +514,28 @@ journalctl -u remote-exec-server -f
 The unit runs as an unprivileged user (`User=`). It shows how to set host,
 port, token, config file and log level/file. On stop, the cgroup-based
 `KillMode` also removes any process that escaped its process group.
-Do not add `--daemon` to `ExecStart=`: systemd expects the process to stay in
-the foreground (`Type=simple`).
+`ExecStart=` must use `remote-exec-server start --foreground`: systemd expects
+the process to stay in the foreground (`Type=simple`).
 
 ## 13. Security considerations
 
 This service **is remote code execution** by design. Anyone who can
 authenticate can run any command as the service user.
 
-- Bind to loopback by default. For remote use, prefer binding to a private
-  interface (Tailscale/WireGuard IP) over `0.0.0.0`. Never expose the port to
-  the internet; firewall it.
+- `start` binds to all interfaces (`0.0.0.0`) by default. Prefer binding to a
+  private interface (`--host` with a Tailscale/WireGuard IP), or to
+  `127.0.0.1` when only this machine needs it. Never expose the port to the
+  internet; firewall it.
 - **Authenticate even on private networks**:
   - *Bearer token* (always on): `--token-file` on the server; `token_file` in
-    the client config (`remote-exec-client --add` sets this up). The token is
+    the client config (`remote-exec-client add` sets this up). The token is
     compared in constant time. Keep the file at mode 600 (the server warns
     otherwise). A missing token file is created on startup with a random
     256-bit token; the file gets mode 600 and its directory 700, and the token
-    itself is never printed. `remote-exec-server --generate-token [FILE]` does
+    itself is never printed. `remote-exec-server generate-token [FILE]` does
     the same without starting the server; an existing file is only replaced
     with `--force`, because that locks out clients still using the old token
-    (re-run `remote-exec-client --add NAME --force` on each client).
+    (re-run `remote-exec-client add NAME --force` on each client).
     Without TLS the token travels in clear text, which is fine inside
     WireGuard/Tailscale but not on a shared LAN.
   - *TLS*: `--tls-cert/--tls-key` on the server; `tls: true` + `ca_cert` on the
@@ -542,9 +564,9 @@ authenticate can run any command as the service user.
 On the machine where Claude Code runs:
 
 ```bash
-remote-exec-client --install-skill          # -> ~/.claude/commands/remote-exec.md
-remote-exec-client --install-skill DIR      # -> DIR/remote-exec.md
-remote-exec-client --install-skill --force  # overwrite a locally modified copy
+remote-exec-client install-skill          # -> ~/.claude/commands/remote-exec.md
+remote-exec-client install-skill DIR      # -> DIR/remote-exec.md
+remote-exec-client install-skill --force  # overwrite a locally modified copy
 ```
 
 This installs the `remote-exec` skill (a Claude Code custom command; source:
@@ -552,15 +574,15 @@ This installs the `remote-exec` skill (a Claude Code custom command; source:
 `remote-exec-client` only, since the servers are assumed to be running. It tells
 Claude to:
 
-- discover servers and their tools with `remote-exec-client --list`, and check
-  them with `--ping`
+- discover servers and their tools with `remote-exec-client list`, and check
+  them with `ping`
 - decide when remote execution is appropriate
 - pass `--cwd` / `-e` / `--timeout`, interpret exit codes, and handle long jobs
   and large output
 - avoid destructive commands
 
 Describe each server's tools in the client config's `description` field, because
-that is what `--list` shows Claude:
+that is what `list` shows Claude:
 
 ```yaml
 servers:
@@ -569,8 +591,8 @@ servers:
 ```
 
 Claude then uses the skill on its own (or when you type `/remote-exec <task>`) and calls, e.g.,
-`remote-exec-client fpga01 --cwd /home/user/project --timeout 7200 "vivado -mode batch -source build.tcl"`.
-It reads the streamed output and the exit code. Re-run `--install-skill` after
+`remote-exec-client run fpga01 --cwd /home/user/project --timeout 7200 "vivado -mode batch -source build.tcl"`.
+It reads the streamed output and the exit code. Re-run `install-skill` after
 upgrading the package to pick up a newer version of the skill.
 
 ## 15. Testing
@@ -586,22 +608,22 @@ uv run pytest            # ~20 s
   real-time streaming, concurrency, client disconnect/cancel, server
   unavailable, invalid requests, max concurrency, token auth, mTLS).
 - `tests/test_cli.py`: the actual console scripts as subprocesses. Covers the
-  **default port 50051** (`remote-exec-server --host 127.0.0.1` +
-  `remote-exec-client local "echo hello"`), the **custom port 50052**, exit
+  **default port 50051** (`remote-exec-server start --foreground --host 127.0.0.1` +
+  `remote-exec-client run local "echo hello"`), the **custom port 50052**, exit
   codes, timeout → 124, unavailable → 255, SIGINT/SIGTERM/SIGKILL of the client
   killing the remote process tree, server shutdown, and refusal of
   unauthenticated public binds. The fixed-port tests are skipped if the port is
   already in use.
 - `tests/test_config.py`: config parsing, default/custom ports, server option
   precedence, safety checks.
-- `tests/test_skill.py`: `--install-skill` (default/custom dir, update, `--force`).
-- `tests/test_token.py`: `--generate-token` (permissions, randomness, `--force`,
+- `tests/test_skill.py`: `install-skill` (default/custom dir, update, `--force`).
+- `tests/test_token.py`: `generate-token` (permissions, randomness, `--force`,
   no overwrite on concurrent creation, generated token authenticates) and the
   client's loopback token fallback.
-- `tests/test_daemon.py`: `--daemon`/`--stop`/`--status` (detaching, pid and
+- `tests/test_daemon.py`: background `start`, `stop`, `status` (detaching, pid and
   log files, second start refused, bind errors reported, stale or reused
   PIDs, running commands terminated on stop).
-- `tests/test_add_server.py`: `--add` (comment-preserving config edits,
+- `tests/test_add_server.py`: `add` (comment-preserving config edits,
   replacing entries, end-to-end flow with a fake `ssh`, file modes, errors).
 - `tests/test_policy.py`: `tools.yaml` (command analysis, deny-wins, globs,
   defaults, reload, enforcement, exit 126).

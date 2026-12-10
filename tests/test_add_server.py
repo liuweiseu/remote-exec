@@ -170,10 +170,10 @@ def test_add_end_to_end(fake_ssh, token_server, tmp_path):
     env, log = fake_ssh
     port, server_token = token_server
     cfg = tmp_path / "conf" / "config.yaml"
-    r = client("--add", "box", "--ssh", "me@alias", "--address", f"127.0.0.1:{port}",
+    r = client("add", "box", "--ssh", "me@alias", "--address", f"127.0.0.1:{port}",
                "-d", "test box: echo", "--remote-token-file", str(server_token), config=cfg, env=env)
     assert r.returncode == 0, r.stderr
-    assert b"added box" in r.stdout and b"box: ok" in r.stdout
+    assert b"Added box" in r.stdout and b"box: reachable" in r.stdout
     assert log.read_text().split() == ["me@alias"]
 
     token_file = cfg.parent / "tokens" / "box.token"
@@ -182,9 +182,9 @@ def test_add_end_to_end(fake_ssh, token_server, tmp_path):
     assert stat.S_IMODE(token_file.parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
 
-    r = client("box", "echo hi", config=cfg)
+    r = client("run", "box", "echo hi", config=cfg)
     assert r.returncode == 0 and r.stdout == b"hi\n", r.stderr
-    r = client("--list", config=cfg)
+    r = client("list", config=cfg)
     assert b"box" in r.stdout and b"test box: echo" in r.stdout
 
 
@@ -192,7 +192,7 @@ def test_add_uses_ssh_hostname_and_name_as_default_target(fake_ssh, tmp_path):
     env, log = fake_ssh
     token = generate_token_file(tmp_path / "t")
     cfg = tmp_path / "config.yaml"
-    r = client("--add", "alias", "--remote-token-file", str(token), "--no-ping", config=cfg, env=env)
+    r = client("add", "alias", "--remote-token-file", str(token), "--no-ping", config=cfg, env=env)
     assert r.returncode == 0, r.stderr
     assert log.read_text().split() == ["alias"]
     ep = load_client_config(cfg).servers["alias"]
@@ -205,7 +205,7 @@ def test_add_existing_requires_force(fake_ssh, tmp_path):
     cfg = tmp_path / "config.yaml"
     original = "# keep me\nservers:\n  box:\n    host: old.example.com\n"
     cfg.write_text(original)
-    common = ("--add", "box", "--ssh", "x", "--address", "new.example.com:50052",
+    common = ("add", "box", "--ssh", "x", "--address", "new.example.com:50052",
               "--remote-token-file", str(token), "--no-ping")
     r = client(*common, config=cfg, env=env)
     assert r.returncode == 255 and b"already exists" in r.stderr
@@ -221,9 +221,9 @@ def test_add_existing_requires_force(fake_ssh, tmp_path):
 def test_add_missing_remote_token(fake_ssh, tmp_path):
     env, _ = fake_ssh
     cfg = tmp_path / "config.yaml"
-    r = client("--add", "box", "--remote-token-file", str(tmp_path / "nope"), "--no-ping", config=cfg, env=env)
+    r = client("add", "box", "--remote-token-file", str(tmp_path / "nope"), "--no-ping", config=cfg, env=env)
     assert r.returncode == 255
-    assert b"start remote-exec-server" in r.stderr
+    assert b"remote-exec-server start" in r.stderr
     assert not cfg.exists() and not (tmp_path / "tokens").exists()
 
 
@@ -231,21 +231,21 @@ def test_add_ping_failure_keeps_entry(fake_ssh, tmp_path):
     env, _ = fake_ssh
     token = generate_token_file(tmp_path / "t")
     cfg = tmp_path / "config.yaml"
-    r = client("--add", "box", "--address", f"127.0.0.1:{free_port()}", "--remote-token-file", str(token),
+    r = client("add", "box", "--address", f"127.0.0.1:{free_port()}", "--remote-token-file", str(token),
                "--connect-timeout", "2", config=cfg, env=env)
     assert r.returncode == 255
-    assert b"was added" in r.stderr and b"--ping" in r.stderr
+    assert b"was added" in r.stderr and b"ping box" in r.stderr
     assert "box" in load_client_config(cfg).servers
 
 
 def test_add_rejects_bad_name_and_extra_args(fake_ssh, tmp_path):
     env, _ = fake_ssh
     cfg = tmp_path / "config.yaml"
-    r = client("--add", "../evil", "--no-ping", config=cfg, env=env)
+    r = client("add", "../evil", "--no-ping", config=cfg, env=env)
     assert r.returncode == 255 and b"invalid server name" in r.stderr
-    r = subprocess.run([CLIENT, "--config", str(cfg), "--add", "box", "box", "hostname"],
+    r = subprocess.run([CLIENT, "--config", str(cfg), "add", "box", "box", "hostname"],
                        capture_output=True, env=env, timeout=30)
-    assert r.returncode == 2 and b"--add takes no SERVER" in r.stderr
+    assert r.returncode == 2 and b"unexpected extra argument" in r.stderr
     assert not cfg.exists()
 
 
@@ -258,7 +258,7 @@ def test_add_follows_config_symlink(fake_ssh, tmp_path):
     real.chmod(0o644)
     link = tmp_path / "config.yaml"
     link.symlink_to(real)
-    r = client("--add", "box", "--remote-token-file", str(token), "--no-ping", config=link, env=env)
+    r = client("add", "box", "--remote-token-file", str(token), "--no-ping", config=link, env=env)
     assert r.returncode == 0, r.stderr
     assert link.is_symlink()
     assert list(load_client_config(real).servers) == ["a", "box"]

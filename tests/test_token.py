@@ -48,21 +48,21 @@ def test_existing_file_requires_force(tmp_path):
 
 def test_cli_generate_token_default_path(tmp_path):
     env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
-    r = subprocess.run([SERVER, "--generate-token"], capture_output=True, env=env, timeout=30)
+    r = subprocess.run([SERVER, "generate-token"], capture_output=True, env=env, timeout=30)
     assert r.returncode == 0, r.stderr
     target = tmp_path / ".config" / "remote-exec" / "token"
     assert len(read_secret_file(target)) == 64 and mode(target) == 0o600
     assert str(target).encode() in r.stdout
     assert read_secret_file(target).encode() not in r.stdout  # token itself is not printed
 
-    r = subprocess.run([SERVER, "--generate-token"], capture_output=True, env=env, timeout=30)
+    r = subprocess.run([SERVER, "generate-token"], capture_output=True, env=env, timeout=30)
     assert r.returncode == 1 and b"--force" in r.stderr
-    r = subprocess.run([SERVER, "--generate-token", "--force"], capture_output=True, env=env, timeout=30)
+    r = subprocess.run([SERVER, "generate-token", "--force"], capture_output=True, env=env, timeout=30)
     assert r.returncode == 0
 
 
 def test_cli_generate_token_custom_path(tmp_path):
-    r = subprocess.run([SERVER, "--generate-token", str(tmp_path / "x.token")], capture_output=True, timeout=30)
+    r = subprocess.run([SERVER, "generate-token", str(tmp_path / "x.token")], capture_output=True, timeout=30)
     assert r.returncode == 0, r.stderr
     assert mode(tmp_path / "x.token") == 0o600
 

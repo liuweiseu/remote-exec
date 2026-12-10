@@ -1,10 +1,10 @@
-"""Background mode for ``remote-exec-server``: ``--daemon``, ``--stop``, ``--status``.
+"""Background mode for ``remote-exec-server``: ``start`` (default), ``stop``, ``status``.
 
-``--daemon`` detaches with the classic double fork. The original process waits
+``start`` detaches with the classic double fork. The original process waits
 on a pipe until the daemon reports that it is listening (or why it could not
 start), so startup errors such as a busy port still reach the terminal and the
 exit status. The daemon's PID is kept in a pid file, one per port by default,
-which ``--stop`` and ``--status`` use.
+which ``stop`` and ``status`` use.
 """
 
 from __future__ import annotations

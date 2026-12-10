@@ -11,8 +11,8 @@ Client config (YAML), default location ``$REMOTE_EXEC_CONFIG`` or
         port: 50052        # optional, defaults to 50051
         description: FPGA builds (Vivado, Questa)
 
-Server config (YAML, only with ``remote-exec-server --config``) uses the long
-option names of the server CLI as keys, e.g. ``host``, ``port``, ``token_file``.
+Server config (YAML, only with ``remote-exec-server start --config``) uses the
+long option names of ``start`` as keys, e.g. ``host``, ``port``, ``token_file``.
 """
 
 from __future__ import annotations

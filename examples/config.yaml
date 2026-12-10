@@ -6,7 +6,7 @@
 # Merged into every server entry below (entries may override).
 defaults:
   # Shared bearer token; must match the server's --token-file. chmod 600!
-  # (`remote-exec-client --add` instead writes one token file per server.)
+  # (`remote-exec-client add` instead writes one token file per server.)
   token_file: ~/.config/remote-exec/token
   # connect_timeout: 10
 

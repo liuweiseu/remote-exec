@@ -18,7 +18,7 @@ def test_default_location():
 def test_skill_content_is_client_only():
     text = skill_text()
     assert text.startswith("---\ndescription:")
-    assert "remote-exec-client --list" in text and "$ARGUMENTS" in text
+    assert "remote-exec-client list" in text and "remote-exec-client run SERVER" in text and "$ARGUMENTS" in text
     assert "remote-exec-server" not in text
 
 
@@ -38,20 +38,20 @@ def test_install_update_and_force(tmp_path):
 
 def test_cli_install_skill_default_dir(tmp_path):
     env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
-    r = subprocess.run([CLIENT, "--install-skill"], capture_output=True, env=env, timeout=30)
+    r = subprocess.run([CLIENT, "install-skill"], capture_output=True, env=env, timeout=30)
     assert r.returncode == 0, r.stderr
     target = tmp_path / ".claude" / "commands" / "remote-exec.md"
     assert target.read_text() == skill_text()
     assert str(target).encode() in r.stdout
 
     target.write_text("changed")
-    r = subprocess.run([CLIENT, "--install-skill"], capture_output=True, env=env, timeout=30)
+    r = subprocess.run([CLIENT, "install-skill"], capture_output=True, env=env, timeout=30)
     assert r.returncode == 1 and b"--force" in r.stderr
-    r = subprocess.run([CLIENT, "--install-skill", "--force"], capture_output=True, env=env, timeout=30)
+    r = subprocess.run([CLIENT, "install-skill", "--force"], capture_output=True, env=env, timeout=30)
     assert r.returncode == 0 and target.read_text() == skill_text()
 
 
 def test_cli_install_skill_custom_dir(tmp_path):
-    r = subprocess.run([CLIENT, "--install-skill", str(tmp_path / "x")], capture_output=True, timeout=30)
+    r = subprocess.run([CLIENT, "install-skill", str(tmp_path / "x")], capture_output=True, timeout=30)
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "x" / "remote-exec.md").exists()

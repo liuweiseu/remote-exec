@@ -16,18 +16,18 @@ If this was invoked with arguments, the request is: $ARGUMENTS
 ## 1. Find out which servers exist
 
 ```bash
-remote-exec-client --list            # NAME  HOST:PORT  description (tools/resources)
-remote-exec-client SERVER --ping     # reachable? remote host/user, allowed and denied programs
+remote-exec-client list              # NAME  HOST:PORT  description (tools/resources)
+remote-exec-client ping SERVER       # reachable? remote host/user, allowed and denied programs
 ```
 
 Each server may restrict which programs commands can run (its `tools.yaml`).
-`--ping` shows the allowed and denied program lists; by default everything
+`ping` shows the allowed and denied program lists; by default everything
 except `ssh` is allowed. Plan commands that only use allowed programs.
 
 Pick the server whose description lists the tool or resource you need. If
 none fits or the description is unclear, check with a harmless probe such as
-`remote-exec-client SERVER "command -v vivado nvcc python3; nvidia-smi -L"`,
-or ask the user. Do not guess server names that `--list` does not show.
+`remote-exec-client run SERVER "command -v vivado nvcc python3; nvidia-smi -L"`,
+or ask the user. Do not guess server names that `list` does not show.
 
 ## 2. When to run remotely
 
@@ -44,8 +44,11 @@ or ask the user. Do not guess server names that `--list` does not show.
 ## 3. Usage
 
 ```bash
-remote-exec-client SERVER [options] "COMMAND"
+remote-exec-client run SERVER [options] "COMMAND"
 ```
+
+Options may also come after SERVER. If the command is given as several words
+and one starts with `-`, put `--` before it (`run gpu01 -- nvidia-smi -L`).
 
 - Pass the command as **one quoted argument**. It runs as `bash -c "COMMAND"`
   on the server, so pipes, `&&`, globs and `$VARS` are evaluated remotely. Use
@@ -65,12 +68,12 @@ remote-exec-client SERVER [options] "COMMAND"
 Examples:
 
 ```bash
-remote-exec-client gpu01 --timeout 30 "nvidia-smi"
-remote-exec-client fpga01 --cwd /home/user/project --timeout 7200 \
+remote-exec-client run gpu01 --timeout 30 "nvidia-smi"
+remote-exec-client run fpga01 --cwd /home/user/project --timeout 7200 \
     "vivado -mode batch -source build.tcl"
-remote-exec-client fpga01 --cwd /home/user/project \
+remote-exec-client run fpga01 --cwd /home/user/project \
     -e FPGA_PART=xcvu37p -e BUILD_MODE=release --timeout 3600 "./build.sh"
-remote-exec-client gpu01 --cwd '~/ml' -e PYTHONUNBUFFERED=1 --timeout 600 \
+remote-exec-client run gpu01 --cwd '~/ml' -e PYTHONUNBUFFERED=1 --timeout 600 \
     "python train.py --epochs 1"
 ```
 
@@ -86,8 +89,8 @@ remote-exec-client gpu01 --cwd '~/ml' -e PYTHONUNBUFFERED=1 --timeout 600 \
 | `130` / `143` | the client itself was interrupted; the remote command was cancelled |
 | `255` | remote-exec problem, not the command: unreachable server, authentication failure, bad config, invalid `--cwd`. Read the message on stderr |
 
-Lines starting with `remote-exec-client:` on stderr come from the client;
-all other output comes from the remote command.
+Lines starting with `remote-exec-client:` or `hint:` on stderr come from the
+client; all other output comes from the remote command.
 
 ## 5. Long-running jobs and large output
 

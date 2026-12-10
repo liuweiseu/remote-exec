@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -173,26 +174,27 @@ def test_cli_exit_126_and_ping(tmp_path):
 
     port = free_port()
     tools = write(tmp_path / "tools.yaml", "allow: [echo, true]\ndeny: [ssh]\n")
-    srv = subprocess.Popen([SERVER, "--port", str(port), "--tools", str(tools)],
+    srv = subprocess.Popen([SERVER, "start", "--foreground", "--host", "127.0.0.1", "--port", str(port), "--tools", str(tools)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=tmp_path)
     try:
         assert wait_until(lambda: port_in_use(port), 10)
         target = f"127.0.0.1:{port}"
-        r = subprocess.run([CLIENT, target, "echo ok"], capture_output=True, timeout=30)
+        r = subprocess.run([CLIENT, "run", target, "echo ok"], capture_output=True, timeout=30)
         assert r.returncode == 0 and r.stdout == b"ok\n"
-        r = subprocess.run([CLIENT, target, "ls /"], capture_output=True, timeout=30)
+        r = subprocess.run([CLIENT, "run", target, "ls /"], capture_output=True, timeout=30)
         assert r.returncode == 126 and b"tools policy" in r.stderr and b"'ls'" in r.stderr
-        r = subprocess.run([CLIENT, target, "--ping"], capture_output=True, timeout=30)
-        assert b"allowed programs: echo, true" in r.stdout and b"denied programs:  ssh" in r.stdout
+        r = subprocess.run([CLIENT, "ping", target], capture_output=True, timeout=30,
+                           env={**os.environ, "COLUMNS": "200"})
+        assert re.search(rb"allowed programs\s+echo, true", r.stdout) and re.search(rb"denied programs\s+ssh", r.stdout)
     finally:
         srv.terminate()
         srv.wait(10)
 
 
 def test_cli_invalid_tools_file_fails_startup(tmp_path):
-    r = subprocess.run([SERVER, "--port", "50099", "--tools", str(write(tmp_path / "t.yaml", "deny: [\n"))],
+    r = subprocess.run([SERVER, "start", "--foreground", "--port", "50099", "--tools", str(write(tmp_path / "t.yaml", "deny: [\n"))],
                        capture_output=True, timeout=30)
     assert r.returncode == 2 and b"invalid YAML" in r.stderr
-    r = subprocess.run([SERVER, "--port", "50099", "--tools", str(tmp_path / "missing.yaml")],
+    r = subprocess.run([SERVER, "start", "--foreground", "--port", "50099", "--tools", str(tmp_path / "missing.yaml")],
                        capture_output=True, timeout=30)
     assert r.returncode == 2 and b"not found" in r.stderr

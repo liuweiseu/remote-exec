@@ -22,12 +22,14 @@ This provides two commands, `remote-exec-server` and `remote-exec-client`.
 
 ## Quick start
 
-**1. On the remote server**, start the server. On first start it creates a
-random token in `~/.config/remote-exec/token`; clients must present it.
+**1. On the remote server**, start the server. It runs in the background on
+`0.0.0.0:50051`; on first start it creates a random token in
+`~/.config/remote-exec/token`, which clients must present.
 
 ```bash
-remote-exec-server --host 0.0.0.0 -D      # -D: run in the background
-remote-exec-server --status               # is it running?   --stop: stop it
+remote-exec-server start          # options: --host, --port, --foreground, --log-file, ...
+remote-exec-server status         # is it running?
+remote-exec-server stop
 ```
 
 **2. On your local machine**, register the server. This fetches its token over
@@ -35,16 +37,16 @@ SSH (so you need SSH access to the server) and writes
 `~/.config/remote-exec/config.yaml` for you:
 
 ```bash
-remote-exec-client --add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
+remote-exec-client add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
 ```
 
 **3. Run commands:**
 
 ```bash
-remote-exec-client --list                                # configured servers
-remote-exec-client gpu01 "nvidia-smi"
-remote-exec-client gpu01 --cwd '~/project' --timeout 600 -e PYTHONUNBUFFERED=1 "python train.py"
-echo $?                                                  # remote exit code
+remote-exec-client list                                      # configured servers
+remote-exec-client run gpu01 "nvidia-smi"
+remote-exec-client run gpu01 --cwd '~/project' --timeout 600 -e PYTHONUNBUFFERED=1 "python train.py"
+echo $?                                                        # remote exit code
 ```
 
 Quote `'~/...'` so that `~` expands on the server, not locally.
@@ -55,10 +57,10 @@ VPN (e.g. WireGuard/Tailscale), or enable TLS (see the guide).
 ## Use with Claude Code
 
 ```bash
-remote-exec-client --install-skill
+remote-exec-client install-skill
 ```
 
-Claude can then discover your servers (`remote-exec-client --list`) and run
+Claude can then discover your servers (`remote-exec-client list`) and run
 commands on them.
 
 ## More

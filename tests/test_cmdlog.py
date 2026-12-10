@@ -184,7 +184,7 @@ async def test_server_without_command_log(server_factory, tmp_path):
 
 def _serve(args, cwd):
     port = free_port()
-    proc = subprocess.Popen([SERVER, "--port", str(port), *args], cwd=cwd,
+    proc = subprocess.Popen([SERVER, "start", "--foreground", "--host", "127.0.0.1", "--port", str(port), *args], cwd=cwd,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert wait_until(lambda: port_in_use(port), 10)
     return proc, f"127.0.0.1:{port}"
@@ -193,7 +193,7 @@ def _serve(args, cwd):
 def test_cli_default_location_is_server_cwd(tmp_path):
     proc, target = _serve([], tmp_path)
     try:
-        r = subprocess.run([CLIENT, target, "echo via-cli"], capture_output=True, timeout=30)
+        r = subprocess.run([CLIENT, "run", target, "echo via-cli"], capture_output=True, timeout=30)
         assert r.returncode == 0
     finally:
         proc.terminate()
@@ -207,7 +207,7 @@ def test_cli_custom_path_and_disable(tmp_path):
     for args, expected in ((["--command-log", str(custom)], custom), (["--no-command-log"], None)):
         proc, target = _serve(args, tmp_path)
         try:
-            subprocess.run([CLIENT, target, "echo x"], capture_output=True, timeout=30)
+            subprocess.run([CLIENT, "run", target, "echo x"], capture_output=True, timeout=30)
         finally:
             proc.terminate()
             proc.wait(10)
@@ -217,6 +217,6 @@ def test_cli_custom_path_and_disable(tmp_path):
 
 
 def test_cli_rejects_bad_limits(tmp_path):
-    r = subprocess.run([SERVER, "--port", "50097", "--command-log-max-mb", "0"], capture_output=True,
+    r = subprocess.run([SERVER, "start", "--foreground", "--port", "50097", "--command-log-max-mb", "0"], capture_output=True,
                        timeout=30, cwd=tmp_path)
     assert r.returncode == 2 and b"command_log_max_mb" in r.stderr

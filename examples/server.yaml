@@ -1,4 +1,4 @@
-# remote-exec-server configuration (used with `remote-exec-server --config FILE`).
+# remote-exec-server configuration (used with `remote-exec-server start --config FILE`).
 # Every key is the long form of a CLI option; CLI options override this file.
 
 host: 0.0.0.0          # or e.g. the Tailscale/WireGuard address only

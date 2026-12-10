@@ -12,12 +12,12 @@ AI Coding Agent（Claude Code、Codex 等）运行在本地机器上，但有些
 `remote-exec` 把 Agent 的*工具执行能力*扩展到这些服务器：
 
 ```bash
-remote-exec-client fpga01 --cwd /home/user/project "vivado -mode batch -source build.tcl"
+remote-exec-client run fpga01 --cwd /home/user/project "vivado -mode batch -source build.tcl"
 echo $?    # 远程 vivado 运行的退出码
 ```
 
 远程执行层是**与 Agent 无关**的。它不包含任何 AI/LLM 逻辑，对 Agent、Shell 脚本、CI 和人类用户
-的行为完全一致。Claude Code 只是其中一个使用者（`remote-exec-client --install-skill`，参见 [Claude Code 集成](#14-claude-code-集成)）。
+的行为完全一致。Claude Code 只是其中一个使用者（`remote-exec-client install-skill`，参见 [Claude Code 集成](#14-claude-code-集成)）。
 
 ## 2. 架构
 
@@ -46,17 +46,18 @@ src/remote_exec/
     v1/                 生成的 protobuf/gRPC 代码（已提交到仓库）
     executor.py         子进程管理（不依赖 gRPC）
     server.py           gRPC servicer、参数校验、审计日志、生命周期管理
-    server_cli.py       remote-exec-server 入口
-    daemon.py           --daemon / --stop / --status（pid 文件、脱离终端）
+    server_cli.py       remote-exec-server 入口（typer）
+    daemon.py           后台启动 / 停止 / 状态（pid 文件、脱离终端）
+    ui.py               两个命令共用的 rich 终端输出
     client.py           异步 client 库
-    client_cli.py       remote-exec-client 入口
-    add_server.py       --add 的实现：通过 SSH 获取 token，把 server 写入配置
+    client_cli.py       remote-exec-client 入口（typer）
+    add_server.py       add 的实现：通过 SSH 获取 token，把 server 写入配置
     config.py           client/server 配置加载
     security.py         token 认证拦截器、TLS 凭据
     policy.py           tools.yaml 的 allow/deny 策略与命令解析
     cmdlog.py           命令日志（命令与输出），以及两种日志文件的按大小轮转
-    skill.py            --install-skill 的实现
-    claude_skill.md     Claude Code skill 文本（由 --install-skill 安装）
+    skill.py            install-skill 的实现
+    claude_skill.md     Claude Code skill 文本（由 install-skill 安装）
 tests/                  单元测试 + localhost 集成测试
 examples/               config.yaml、server.yaml、systemd unit
 scripts/gen_proto.sh    protobuf 代码生成
@@ -105,14 +106,15 @@ PyPI 上的发布名是 `remote-exec-grpc`（`remote-exec` 已被一个无关项
 仍是 `remote_exec` / `remote-exec-*`。
 
 ```bash
-remote-exec-server --port 50051          # 在远程服务器上
-remote-exec-client fpga01 "hostname"     # 在本地机器上
-remote-exec-client --install-skill       # 可选：让 Claude Code 使用该工具（见 §14）
+remote-exec-server start                                  # 在远程服务器上
+remote-exec-client add fpga01 --ssh user@fpga01.example.local   # 在本地机器上
+remote-exec-client run fpga01 "hostname"
+remote-exec-client install-skill                          # 可选：让 Claude Code 使用该工具（见 §14）
 ```
 
 `fpga01` 是在 client 配置文件（`~/.config/remote-exec/config.yaml`）中定义的 server 名称，
 由配置文件将它映射到具体的 host 和 port，详见 [§9 Client 配置](#9-client-配置)。
-`remote-exec-client --list` 可以列出所有已配置的名称及其地址。
+`remote-exec-client list` 可以列出所有已配置的名称及其地址。
 
 ## 5. 开发环境
 
@@ -141,40 +143,55 @@ proto 文件放在 `proto/remote_exec/v1/`（而不是 `proto/remote_exec.proto`
 
 ## 7. 启动 Server
 
+`remote-exec-server` 有四个子命令；`remote-exec-server COMMAND --help` 会列出全部选项。
+
+| 命令 | 作用 |
+|---|---|
+| `start` | 启动 server，**默认在后台运行**（加 `--foreground` / `-f` 则在前台运行） |
+| `stop` | 停止后台 server；正在执行的命令会被终止 |
+| `status` | 查看后台 server 是否在运行（运行中退出码 0，未运行 3） |
+| `generate-token` | 生成新的 token 文件，例如加 `--force` 更换 token |
+
 ```bash
-remote-exec-server                       # 127.0.0.1:50051，仅本机可访问
-remote-exec-server --host 0.0.0.0        # 为其他机器提供服务
-remote-exec-server --host 0.0.0.0 --token-file /etc/remote-exec/token
-remote-exec-server --config /etc/remote-exec/server.yaml
-remote-exec-server --generate-token --force   # 更换 token（使用旧 token 的 client 会被拒绝）
+remote-exec-server start                          # 0.0.0.0:50051，在后台运行
+remote-exec-server start --host 127.0.0.1         # 仅本机可访问
+remote-exec-server start --port 50052 --log-file ~/server.log
+remote-exec-server start --config /etc/remote-exec/server.yaml
+remote-exec-server start --foreground             # 在前台运行（systemd、调试）
+remote-exec-server status
+remote-exec-server stop
+remote-exec-server generate-token --force         # 更换 token（使用旧 token 的 client 会被拒绝）
 ```
+
+server 启动成功后，`start` 会打印一份摘要：监听地址、PID、是否加密、token 文件、日志文件，
+以及连接 client 和停止 server 的命令。原始日志行写入 server 日志，不显示在终端上。
 
 启动时强制执行的安全规则：
 
-- **默认监听地址为 `127.0.0.1`**。由于该服务本质上就是远程代码执行，绝不能被意外暴露。
-  要为其他机器提供服务，需要显式指定 `--host`。
+- **默认监听地址为 `0.0.0.0`**（所有网络接口），其他机器可以直接访问。只给本机使用时加
+  `--host 127.0.0.1`；也可以指定私有网络接口（Tailscale/WireGuard）的地址来缩小暴露范围。
 - **始终要求 bearer token**，监听 loopback 时也一样。token 文件由 `--token-file` 指定
   （默认 `~/.config/remote-exec/token`）；文件不存在时，server 会用 256 位随机 token 创建它
-  （权限 600），日志中只记录路径。client 用 `remote-exec-client --add` 获取它（见 §9）。
+  （权限 600），日志中只记录路径。client 用 `remote-exec-client add` 获取它（见 §9）。
   认证无法关闭；可以在此基础上再加 mTLS。
 - **拒绝以 root 身份运行**，除非传入 `--allow-root`。
-- 在非 loopback 地址上未启用 TLS 时会输出警告。
+- 在非 loopback 地址上未启用 TLS 时会输出警告（摘要中显示 "Encryption: off"）。
 
-其他选项：`--shell`（默认 `/bin/bash`）、`--max-concurrent`（32）、`--max-timeout`、
-`--kill-grace`（5 秒）、`--log-level`、`--log-file`。详见 `remote-exec-server --help` 和
+`start` 的其他选项：`--shell`（默认 `/bin/bash`）、`--max-concurrent`（32）、`--max-timeout`、
+`--kill-grace`（5 秒）、`--log-level`、`--log-file`。详见 `remote-exec-server start --help` 和
 [examples/server.yaml](../examples/server.yaml)。
 
 ### 后台运行
 
-server 默认在前台运行（systemd 需要这样，见 §12）。在 shell 中想让它在后台运行：
+`start` 默认让 server 在后台运行，除非加 `--foreground`（systemd 需要前台运行，见 §12）。
 
 ```bash
-remote-exec-server --host 0.0.0.0 -D     # 即 --daemon
-remote-exec-server --status              # 退出码 0 = 正在运行，3 = 未运行
-remote-exec-server --stop                # 发送 SIGTERM；正在执行的命令会被终止
+remote-exec-server start               # server 开始监听后才返回
+remote-exec-server status              # 退出码 0 = 正在运行，3 = 未运行
+remote-exec-server stop                # 发送 SIGTERM；正在执行的命令会被终止
 ```
 
-- `-D` 先在前台检查配置（token、`tools.yaml`、命令日志），然后脱离终端（新会话、无控制终端）。
+- `start` 先在前台检查配置（token、`tools.yaml`、命令日志），然后脱离终端（新会话、无控制终端）。
   它要等 server 真正开始监听后才返回，所以端口被占用之类的错误仍会打印出来，并以非零退出码退出。
 - 后台 server 的所有文件都在 `~/.local/state/remote-exec/` 下（目录权限 700，文件权限 600；
   支持 `$XDG_STATE_HOME`）：
@@ -182,14 +199,14 @@ remote-exec-server --stop                # 发送 SIGTERM；正在执行的命�
   | 文件 | 内容 | 改用其他位置 |
   |---|---|---|
   | `server-PORT.pid` | PID | `--pid-file` / `pid_file:` |
-  | `server-PORT.log` | server 日志（含审计记录），也包括转入后台前打印的信息（如新生成的 token 文件） | `--log-file` / `log_file:` |
+  | `server-PORT.log` | server 日志（含审计记录），也包括转入后台前记录的信息（如新生成的 token 文件） | `--log-file` / `log_file:` |
   | `commands-PORT.log` | 命令日志：每条命令及其输出（见下文） | `--command-log` / `command_log:` |
 
   可以用 `tail -f ~/.local/state/remote-exec/server-50051.log` 实时查看 server 日志。
   两种日志都按大小轮转，规则见下文"命令日志"。
-- `--stop` 和 `--status` 通过 pid 文件找到 server，因此要传入与启动时相同的
+- `stop` 和 `status` 通过 pid 文件找到 server，因此要传入与启动时相同的
   `--port`/`--listen`/`--config`/`--pid-file`。不同端口上的多个 server 可以同时运行。
-- `--stop` 会等待 server 真正退出（最多 `--kill-grace` + 15 秒）。崩溃后残留的 pid 文件会被忽略，
+- `stop` 会等待 server 真正退出（最多 `--kill-grace` + 15 秒）。崩溃后残留的 pid 文件会被忽略，
   被无关进程复用的 PID 不会收到信号。
 - 不会切换工作目录：没有指定 `--cwd` 的命令，在启动 server 时所在的目录中执行。
 - 后台 server 在重启后不会自动恢复，需要开机自启请使用 systemd（§12）。
@@ -213,7 +230,7 @@ deny: [ssh]         # 同一程序在两个列表中都匹配时，deny 优先
 - **匹配规则：** 不含 `/` 的模式匹配程序的文件名，含 `/` 的模式匹配命令中写出的路径。
   shell 内置命令（`cd`、`echo`、`export`、`test` 等）不需要出现在 `allow` 中。
 - **被拒绝时：** 命令不会被执行。client 以 **126** 退出并打印原因，审计日志也会记录。
-  `remote-exec-client SERVER --ping` 可以查看当前生效的规则。
+  `remote-exec-client ping SERVER` 可以查看当前生效的规则。
 - **修改生效：** 修改文件后对下一条命令立即生效，不需要重启。启动时文件无效会直接报错；
   运行中改坏了文件时，继续使用上一份有效的规则，并记录错误日志。
 - **局限：** 这是防止误操作的护栏（例如防止 Agent 跳到其他机器上），**不是沙箱**。
@@ -224,7 +241,7 @@ deny: [ssh]         # 同一程序在两个列表中都匹配时，deny 优先
 
 server 会把执行的每条命令及其输出写入命令日志。默认是**启动 server 时所在目录**下的
 `remote-exec-commands.log`（用 systemd 运行时就是 unit 中 `WorkingDirectory=` 指定的目录）；
-使用 `--daemon` 时则是 `~/.local/state/remote-exec/commands-PORT.log`。每行都带执行 ID，
+在后台运行（默认）时则是 `~/.local/state/remote-exec/commands-PORT.log`。每行都带执行 ID，
 并发执行的命令可以区分开：
 
 ```
@@ -236,7 +253,7 @@ server 会把执行的每条命令及其输出写入命令日志。默认是**�
 ```
 
 - **文件轮转：** 文件即将超过 **10 MB** 时，改名为 `remote-exec-commands.<YYYYmmdd-HHMMSS>.log`，
-  然后新建文件继续写。server 日志文件（`--log-file`，或 `--daemon` 的默认文件）也按同样的方式轮转，
+  然后新建文件继续写。server 日志文件（`--log-file`，或后台运行时的默认文件）也按同样的方式轮转，
   大小上限和保留数量相同。
 - **保留策略：** 默认**保留所有**存档文件。工具输出可能很大，可以用 `--command-log-keep N`
   只保留最新的 N 个。
@@ -253,9 +270,9 @@ server 会把执行的每条命令及其输出写入命令日志。默认是**�
 默认端口为 **50051**。可以通过以下任意方式修改：
 
 ```bash
-remote-exec-server --port 50052
-remote-exec-server --host 0.0.0.0 --port 50052
-remote-exec-server --listen 0.0.0.0:50052        # 效果相同，只用一个选项
+remote-exec-server start --port 50052
+remote-exec-server start --host 0.0.0.0 --port 50052
+remote-exec-server start --listen 0.0.0.0:50052        # 效果相同，只用一个选项
 ```
 
 也可以在 server 配置文件中设置 `port:` / `listen:`。命令行选项优先于配置文件。
@@ -280,22 +297,22 @@ servers:
     port: 50052
 ```
 
-`remote-exec-client fpga01 ...` 会连接 `fpga01.example.local:50052`，`gpu01` 会连接
+`remote-exec-client run fpga01 ...` 会连接 `fpga01.example.local:50052`，`gpu01` 会连接
 `gpu01.example.local:50051`。配置中不存在的目标会被当作 `HOST[:PORT]` 处理，例如
-`remote-exec-client 10.0.0.5 hostname`。
+`remote-exec-client run 10.0.0.5 hostname`。
 每台 server 可用的键：`host`、`port`、`description`、`token`、`token_file`、`tls`、
 `ca_cert`、`client_cert`、`client_key`、`tls_server_name`、`connect_timeout`。
 未知的键会被拒绝，以免拼写错误导致某项设置被悄悄忽略。
 未配置 token 时会使用 `$REMOTE_EXEC_TOKEN`。
 
-`remote-exec-client --list` 列出已配置的 server，`remote-exec-client fpga01 --ping` 检查连通性。
+`remote-exec-client list` 列出已配置的 server，`remote-exec-client ping fpga01` 检查连通性。
 
-### 用 `--add` 添加 server
+### 用 `add` 添加 server
 
 不必手动复制 token、编辑 YAML，可以让 client 通过 SSH 自动完成：
 
 ```bash
-remote-exec-client --add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
+remote-exec-client add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
 ```
 
 它会：
@@ -306,19 +323,19 @@ remote-exec-client --add gpu01 --ssh user@gpu01.example.local -d "GPU computatio
 2. 在配置文件中添加 `gpu01` 条目，包含 `host`、`token_file` 和 `description`（配置文件不存在时
    以权限 600 创建）。文件按文本方式修改，原有的注释和格式都会保留；如果配置文件是符号链接，
    会更新链接指向的文件。
-3. 像 `--ping` 一样检查连接。检查失败时条目仍会保留，client 以 255 退出；修好 server 或地址后，
-   再用 `remote-exec-client gpu01 --ping` 确认。
+3. 像 `ping` 一样检查连接。检查失败时条目仍会保留，client 以 255 退出；修好 server 或地址后，
+   再用 `remote-exec-client ping gpu01` 确认。
 
 | 选项 | 含义 |
 |---|---|
-| `--ssh [USER@]HOST` | SSH 目标；默认为 server 名称，即 `--add gpu01` 使用 `ssh gpu01`（适合配合 `~/.ssh/config` 中的别名） |
+| `--ssh [USER@]HOST` | SSH 目标；默认为 server 名称，即 `add gpu01` 使用 `ssh gpu01`（适合配合 `~/.ssh/config` 中的别名） |
 | `--address HOST[:PORT]` | `remote-exec-server` 监听的地址；默认为 SSH 解析出的主机名（`ssh -G`），端口 50051 |
-| `-d, --description TEXT` | `--list` 显示的说明，也是 Claude 选择 server 的依据 |
+| `-d, --description TEXT` | `list` 显示的说明，也是 Claude 选择 server 的依据 |
 | `--remote-token-file PATH` | server 上的 token 文件；默认 `~/.config/remote-exec/token` |
 | `--no-ping` | 跳过连接检查，例如 server 还没有启动时 |
 | `--force` | 替换同名的已有条目（默认拒绝） |
 
-server 必须至少启动过一次，这样它的 token 文件才存在。`--add` 不配置 TLS：
+server 必须至少启动过一次，这样它的 token 文件才存在。`add` 不配置 TLS：
 对于 TLS/mTLS server，请在添加后手动为条目补上 `tls`、`ca_cert` 等键。
 
 ### 每台 server 使用独立的 token
@@ -336,7 +353,7 @@ servers:
     token_file: ~/.config/remote-exec/tokens/gpu01.token
 ```
 
-这样 `remote-exec-client fpga01 ...` 只会发送 `fpga01.token`，而且只发给 fpga01。
+这样 `remote-exec-client run fpga01 ...` 只会发送 `fpga01.token`，而且只发给 fpga01。
 每台 server 用独立的 token，某个 token 泄露时影响范围有限：只需在那一台 server 上更换，
 不影响其他 server。
 
@@ -348,8 +365,8 @@ mkdir -p ~/.config/remote-exec/tokens && chmod 700 ~/.config/remote-exec/tokens
   ssh fpga01 cat ~/.config/remote-exec/token > ~/.config/remote-exec/tokens/fpga01.token
   ssh gpu01  cat ~/.config/remote-exec/token > ~/.config/remote-exec/tokens/gpu01.token
 )
-remote-exec-client fpga01 --ping     # 报 "authentication failed" 表示 token 不一致
-remote-exec-client gpu01 --ping
+remote-exec-client ping fpga01     # 报 "authentication failed" 表示 token 不一致
+remote-exec-client ping gpu01
 ```
 
 对每台 server，client 按以下顺序取 token，找到第一个即停止：
@@ -381,11 +398,11 @@ servers:
 ## 10. 命令执行
 
 ```bash
-remote-exec-client acme2 "hostname"
-remote-exec-client gpu01 "nvidia-smi"
-remote-exec-client acme2 --cwd /home/user/project "python test.py"
-remote-exec-client fpga01 --env FPGA_PART=xcvu37p --env BUILD_MODE=release "./build.sh"
-remote-exec-client gpu01 --timeout 60 -- ls -la /data   # 未加引号的多个单词像 ssh 一样拼接
+remote-exec-client run acme2 "hostname"
+remote-exec-client run gpu01 "nvidia-smi"
+remote-exec-client run acme2 --cwd /home/user/project "python test.py"
+remote-exec-client run fpga01 --env FPGA_PART=xcvu37p --env BUILD_MODE=release "./build.sh"
+remote-exec-client run gpu01 --timeout 60 -- ls -la /data   # 未加引号的多个单词像 ssh 一样拼接
 ```
 
 - 命令在 server 上以 `bash -c "<command>"` 方式运行，stdin 为 `/dev/null`。它以 server 的用户身份
@@ -439,22 +456,22 @@ journalctl -u remote-exec-server -f
 
 该 unit 以非特权用户（`User=`）运行，并演示了如何指定 host、port、token、配置文件以及日志级别/
 日志文件。停止服务时，基于 cgroup 的 `KillMode` 还会清理所有逃逸出进程组的进程。
-不要在 `ExecStart=` 中加 `--daemon`：systemd 要求进程保持在前台（`Type=simple`）。
+`ExecStart=` 必须使用 `remote-exec-server start --foreground`：systemd 要求进程保持在前台（`Type=simple`）。
 
 ## 13. 安全注意事项
 
 该服务从设计上**就是远程代码执行**。任何能通过认证的人都可以以服务用户身份运行任意命令。
 
-- 默认绑定 loopback。用于远程访问时，优先绑定到私有网络接口（Tailscale/WireGuard IP），
-  而不是 `0.0.0.0`。绝不要把端口暴露到公网；用防火墙加以限制。
+- `start` 默认绑定所有网络接口（`0.0.0.0`）。优先用 `--host` 绑定到私有网络接口
+  （Tailscale/WireGuard IP），只给本机使用时绑定 `127.0.0.1`。绝不要把端口暴露到公网；用防火墙加以限制。
 - **即使在私有网络中也要启用认证**：
   - *Bearer token*（始终启用）：server 端使用 `--token-file`；client 配置中使用 `token_file`
-    （`remote-exec-client --add` 会自动配置）。token 采用常量时间比较。请将文件权限设为 600
+    （`remote-exec-client add` 会自动配置）。token 采用常量时间比较。请将文件权限设为 600
     （否则 server 会发出警告）。token 文件不存在时，server 启动时会生成 256 位随机 token，
     文件权限为 600、所在目录为 700，token 本身不会打印出来。
-    `remote-exec-server --generate-token [FILE]` 只生成文件、不启动 server；已有文件只有加
+    `remote-exec-server generate-token [FILE]` 只生成文件、不启动 server；已有文件只有加
     `--force` 才会被替换，因为替换后仍使用旧 token 的 client 都会被拒绝（需要在每台 client 上
-    重新执行 `remote-exec-client --add NAME --force`）。未启用 TLS 时 token 以明文传输，
+    重新执行 `remote-exec-client add NAME --force`）。未启用 TLS 时 token 以明文传输，
     在 WireGuard/Tailscale 内部没问题，但不适用于共享的局域网。
   - *TLS*：server 端使用 `--tls-cert/--tls-key`；client 端使用 `tls: true` + `ca_cert`。
   - *mTLS*（局域网推荐）：server 端再加上 `--tls-client-ca`，client 端配置
@@ -475,21 +492,21 @@ journalctl -u remote-exec-server -f
 在运行 Claude Code 的机器上执行：
 
 ```bash
-remote-exec-client --install-skill          # -> ~/.claude/commands/remote-exec.md
-remote-exec-client --install-skill DIR      # -> DIR/remote-exec.md
-remote-exec-client --install-skill --force  # 覆盖本地已修改过的副本
+remote-exec-client install-skill          # -> ~/.claude/commands/remote-exec.md
+remote-exec-client install-skill DIR      # -> DIR/remote-exec.md
+remote-exec-client install-skill --force  # 覆盖本地已修改过的副本
 ```
 
 该命令会安装 `remote-exec` skill（Claude Code 自定义命令；源文件：
 [src/remote_exec/claude_skill.md](../src/remote_exec/claude_skill.md)）。它只涉及
 `remote-exec-client`，因为假定各 server 已在运行。它告诉 Claude：
 
-- 用 `remote-exec-client --list` 发现 server 及其工具，用 `--ping` 检查连通性
+- 用 `remote-exec-client list` 发现 server 及其工具，用 `ping` 检查连通性
 - 判断何时适合远程执行
 - 传递 `--cwd` / `-e` / `--timeout`，理解退出码，处理长时间任务和大量输出
 - 避免破坏性命令
 
-请在 client 配置的 `description` 字段中写明每台 server 提供的工具，因为 `--list` 正是把它展示给 Claude：
+请在 client 配置的 `description` 字段中写明每台 server 提供的工具，因为 `list` 正是把它展示给 Claude：
 
 ```yaml
 servers:
@@ -498,8 +515,8 @@ servers:
 ```
 
 之后 Claude 会自主使用该 skill（或在你输入 `/remote-exec <任务>` 时使用），调用例如
-`remote-exec-client fpga01 --cwd /home/user/project --timeout 7200 "vivado -mode batch -source build.tcl"`，
-并读取流式输出和退出码。升级 package 后重新运行 `--install-skill` 即可获得新版 skill。
+`remote-exec-client run fpga01 --cwd /home/user/project --timeout 7200 "vivado -mode batch -source build.tcl"`，
+并读取流式输出和退出码。升级 package 后重新运行 `install-skill` 即可获得新版 skill。
 
 ## 15. 测试
 
@@ -513,16 +530,16 @@ uv run pytest            # 约 20 秒
   cwd、env、超时、命令不存在、实时 streaming、并发、client 断开/取消、server 不可用、非法请求、
   最大并发数、token 认证、mTLS）。
 - `tests/test_cli.py`：以子进程方式运行真实的命令行程序。覆盖**默认端口 50051**
-  （`remote-exec-server --host 127.0.0.1` + `remote-exec-client local "echo hello"`）、
+  （`remote-exec-server start --foreground --host 127.0.0.1` + `remote-exec-client run local "echo hello"`）、
   **自定义端口 50052**、退出码、超时 → 124、不可用 → 255、client 被 SIGINT/SIGTERM/SIGKILL
   时远程进程树被终止、server 关闭，以及拒绝未认证的公网绑定。如果固定端口已被占用，相应测试会被跳过。
 - `tests/test_config.py`：配置解析、默认/自定义端口、server 选项优先级、安全检查。
-- `tests/test_skill.py`：`--install-skill`（默认/自定义目录、更新、`--force`）。
-- `tests/test_token.py`：`--generate-token`（文件权限、随机性、`--force`、并发创建时不覆盖、
+- `tests/test_skill.py`：`install-skill`（默认/自定义目录、更新、`--force`）。
+- `tests/test_token.py`：`generate-token`（文件权限、随机性、`--force`、并发创建时不覆盖、
   生成的 token 可通过认证），以及 client 对本机地址的 token 回退。
-- `tests/test_daemon.py`：`--daemon`/`--stop`/`--status`（脱离终端、pid 与日志文件、拒绝重复启动、
+- `tests/test_daemon.py`：后台 `start`、`stop`、`status`（脱离终端、pid 与日志文件、拒绝重复启动、
   报告绑定失败、残留或被复用的 PID、停止时终止正在执行的命令）。
-- `tests/test_add_server.py`：`--add`（保留注释的配置修改、替换条目、用假 ssh 跑通完整流程、文件权限、错误处理）。
+- `tests/test_add_server.py`：`add`（保留注释的配置修改、替换条目、用假 ssh 跑通完整流程、文件权限、错误处理）。
 - `tests/test_policy.py`：`tools.yaml`（命令解析、deny 优先、通配符、默认值、自动重新加载、拦截、退出码 126）。
 - `tests/test_cmdlog.py`：命令日志（格式、不完整行和超长行、轮转、保留数量、文件权限、默认位置、关闭），
   以及 server 日志文件的轮转。
