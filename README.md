@@ -10,9 +10,15 @@ the same for scripts and humans.
 
 ## Install
 
+Install on both the server and your local machine (needs
+[uv](https://docs.astral.sh/uv/getting-started/installation/)):
+
 ```bash
-uv tool install remote-exec-grpc     # provides remote-exec-server and remote-exec-client
+uv tool install remote-exec-grpc                                   # from PyPI
+uv tool install git+https://github.com/liuweiseu/remote-exec.git   # latest from GitHub
 ```
+
+This provides two commands, `remote-exec-server` and `remote-exec-client`.
 
 ## Quick start
 
@@ -25,7 +31,8 @@ remote-exec-server --status               # is it running?   --stop: stop it
 ```
 
 **2. On your local machine**, register the server. This fetches its token over
-SSH and writes `~/.config/remote-exec/config.yaml` for you:
+SSH (so you need SSH access to the server) and writes
+`~/.config/remote-exec/config.yaml` for you:
 
 ```bash
 remote-exec-client --add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
@@ -36,9 +43,14 @@ remote-exec-client --add gpu01 --ssh user@gpu01.example.local -d "GPU computatio
 ```bash
 remote-exec-client --list                                # configured servers
 remote-exec-client gpu01 "nvidia-smi"
-remote-exec-client gpu01 --cwd ~/project --timeout 600 -e PYTHONUNBUFFERED=1 "python train.py"
+remote-exec-client gpu01 --cwd '~/project' --timeout 600 -e PYTHONUNBUFFERED=1 "python train.py"
 echo $?                                                  # remote exit code
 ```
+
+Quote `'~/...'` so that `~` expands on the server, not locally.
+
+Without TLS the token is sent unencrypted: use this on a trusted network or
+VPN (e.g. WireGuard/Tailscale), or enable TLS (see the guide).
 
 ## Use with Claude Code
 
@@ -52,6 +64,6 @@ commands on them.
 ## More
 
 See the [User Guide](docs/guide.md) for `--add` options and manual client
-configuration, server options, security (TLS/mTLS, per-server tokens,
-`tools.yaml` allow/deny rules), command logs, exit codes, systemd setup, and
-development. Example configs are in [examples/](examples/).
+configuration, server options and background mode, security (TLS/mTLS,
+per-server tokens, `tools.yaml` allow/deny rules), command logs, exit codes,
+systemd setup, and development. Example configs are in [examples/](examples/).

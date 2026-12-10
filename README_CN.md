@@ -8,9 +8,14 @@
 
 ## 安装
 
+server 和本地机器上都需要安装（需要先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)）：
+
 ```bash
-uv tool install remote-exec-grpc     # 提供 remote-exec-server 和 remote-exec-client 两个命令
+uv tool install remote-exec-grpc                                   # 从 PyPI 安装
+uv tool install git+https://github.com/liuweiseu/remote-exec.git   # 从 GitHub 安装最新版
 ```
+
+安装后提供 `remote-exec-server` 和 `remote-exec-client` 两个命令。
 
 ## 快速上手
 
@@ -22,8 +27,8 @@ remote-exec-server --host 0.0.0.0 -D      # -D：在后台运行
 remote-exec-server --status               # 查看是否在运行；--stop 停止
 ```
 
-**2. 在本地机器上**注册这台 server。它会通过 SSH 取回 token，并自动写好
-`~/.config/remote-exec/config.yaml`：
+**2. 在本地机器上**注册这台 server。它会通过 SSH 取回 token（因此需要能 SSH 登录这台 server），
+并自动写好 `~/.config/remote-exec/config.yaml`：
 
 ```bash
 remote-exec-client --add gpu01 --ssh user@gpu01.example.local -d "GPU computation (CUDA, Python)"
@@ -34,9 +39,14 @@ remote-exec-client --add gpu01 --ssh user@gpu01.example.local -d "GPU computatio
 ```bash
 remote-exec-client --list                                # 列出已配置的 server
 remote-exec-client gpu01 "nvidia-smi"
-remote-exec-client gpu01 --cwd ~/project --timeout 600 -e PYTHONUNBUFFERED=1 "python train.py"
+remote-exec-client gpu01 --cwd '~/project' --timeout 600 -e PYTHONUNBUFFERED=1 "python train.py"
 echo $?                                                  # 远程命令的退出码
 ```
+
+`'~/...'` 要加引号，这样 `~` 才会在 server 上展开，而不是在本地展开。
+
+未启用 TLS 时 token 以明文传输：请在可信网络或 VPN（如 WireGuard/Tailscale）中使用，
+或者启用 TLS（见使用指南）。
 
 ## 配合 Claude Code 使用
 
@@ -48,5 +58,6 @@ remote-exec-client --install-skill
 
 ## 更多
 
-`--add` 的更多选项、手动编写 client 配置、server 选项、安全（TLS/mTLS、每台 server 独立 token、
-`tools.yaml` 允许/禁止规则）、命令日志、退出码、systemd 部署和开发说明，请参阅[使用指南](docs/guide_CN.md)。配置示例见 [examples/](examples/)。
+`--add` 的更多选项、手动编写 client 配置、server 选项和后台运行、安全（TLS/mTLS、每台 server
+独立 token、`tools.yaml` 允许/禁止规则）、命令日志、退出码、systemd 部署和开发说明，
+请参阅[使用指南](docs/guide_CN.md)。配置示例见 [examples/](examples/)。
