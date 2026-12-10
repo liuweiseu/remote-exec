@@ -1,7 +1,7 @@
 # systemd unit for remote-exec-server.
 #
 # Install (as root), assuming the tool was installed for user "builder" with
-#   sudo -u builder uv tool install /path/to/remote-exec
+#   sudo -u builder uv tool install --python 3.12 /path/to/remote-exec
 #
 #   install -m 644 remote-exec-server.service /etc/systemd/system/
 #   install -d -o builder -m 700 /etc/remote-exec

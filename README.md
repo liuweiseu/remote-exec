@@ -14,11 +14,13 @@ Install on both the server and your local machine (needs
 [uv](https://docs.astral.sh/uv/getting-started/installation/)):
 
 ```bash
-uv tool install remote-exec-grpc                                   # from PyPI
-uv tool install git+https://github.com/liuweiseu/remote-exec.git   # latest from GitHub
+uv tool install --python 3.12 remote-exec-grpc                                   # from PyPI
+uv tool install --python 3.12 git+https://github.com/liuweiseu/remote-exec.git   # latest from GitHub
 ```
 
-This provides two commands, `remote-exec-server` and `remote-exec-client`.
+`--python` picks the Python the tool runs on (3.11 or newer is required); uv
+downloads it if the machine does not have it. This provides two commands,
+`remote-exec-server` and `remote-exec-client`.
 
 ## Quick start
 

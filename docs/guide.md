@@ -105,13 +105,15 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ## 4. Installing the tools (`uv tool install`)
 
 ```bash
-uv tool install remote-exec-grpc                    # from PyPI
-uv tool install .                                   # from a checkout
-uv tool install git+https://example.com/remote-exec.git   # from a git repo
-uv tool install --force .                           # upgrade / reinstall
+uv tool install --python 3.12 remote-exec-grpc                                   # from PyPI
+uv tool install --python 3.12 .                                                  # from a checkout
+uv tool install --python 3.12 git+https://github.com/liuweiseu/remote-exec.git   # from GitHub
+uv tool install --python 3.12 --force .                                          # upgrade / reinstall
 ```
 
 This puts `remote-exec-server` and `remote-exec-client` in `~/.local/bin`.
+`--python` selects the interpreter the tool runs on; Python 3.11 or newer is
+required, and uv downloads it if it is not installed.
 The PyPI distribution is named `remote-exec-grpc` (`remote-exec` is taken by an
 unrelated project); the import package and command names stay `remote_exec` /
 `remote-exec-*`.
@@ -501,7 +503,7 @@ Lifecycle guarantees:
 See [examples/remote-exec-server.service](../examples/remote-exec-server.service).
 
 ```bash
-sudo -u builder uv tool install /path/to/remote-exec
+sudo -u builder uv tool install --python 3.12 /path/to/remote-exec
 sudo install -m 644 examples/remote-exec-server.service /etc/systemd/system/
 sudo install -d -o builder -m 700 /etc/remote-exec
 # edit User=/ExecStart= paths in the unit; /etc/remote-exec/token is created on first start

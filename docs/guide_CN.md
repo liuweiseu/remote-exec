@@ -95,13 +95,14 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ## 4. 安装工具（`uv tool install`）
 
 ```bash
-uv tool install remote-exec-grpc                    # 从 PyPI 安装
-uv tool install .                                   # 从本地源码目录安装
-uv tool install git+https://example.com/remote-exec.git   # 从 git 仓库安装
-uv tool install --force .                           # 升级 / 重新安装
+uv tool install --python 3.12 remote-exec-grpc                                   # 从 PyPI 安装
+uv tool install --python 3.12 .                                                  # 从本地源码目录安装
+uv tool install --python 3.12 git+https://github.com/liuweiseu/remote-exec.git   # 从 GitHub 安装
+uv tool install --python 3.12 --force .                                          # 升级 / 重新安装
 ```
 
 安装后 `remote-exec-server` 和 `remote-exec-client` 位于 `~/.local/bin`。
+`--python` 指定工具运行所用的 Python 版本，要求 3.11 或更高；没有安装该版本时，uv 会自动下载。
 PyPI 上的发布名是 `remote-exec-grpc`（`remote-exec` 已被一个无关项目占用）；import 包名和命令名
 仍是 `remote_exec` / `remote-exec-*`。
 
@@ -444,7 +445,7 @@ remote-exec-client run gpu01 --timeout 60 -- ls -la /data   # 未加引号的多
 参见 [examples/remote-exec-server.service](../examples/remote-exec-server.service)。
 
 ```bash
-sudo -u builder uv tool install /path/to/remote-exec
+sudo -u builder uv tool install --python 3.12 /path/to/remote-exec
 sudo install -m 644 examples/remote-exec-server.service /etc/systemd/system/
 sudo install -d -o builder -m 700 /etc/remote-exec
 # 修改 unit 文件中的 User= / ExecStart= 路径；/etc/remote-exec/token 会在首次启动时自动创建

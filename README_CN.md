@@ -11,10 +11,11 @@
 server 和本地机器上都需要安装（需要先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)）：
 
 ```bash
-uv tool install remote-exec-grpc                                   # 从 PyPI 安装
-uv tool install git+https://github.com/liuweiseu/remote-exec.git   # 从 GitHub 安装最新版
+uv tool install --python 3.12 remote-exec-grpc                                   # 从 PyPI 安装
+uv tool install --python 3.12 git+https://github.com/liuweiseu/remote-exec.git   # 从 GitHub 安装最新版
 ```
 
+`--python` 指定工具运行所用的 Python 版本（要求 3.11 或更高）；机器上没有该版本时，uv 会自动下载。
 安装后提供 `remote-exec-server` 和 `remote-exec-client` 两个命令。
 
 ## 快速上手
