@@ -58,7 +58,7 @@ src/remote_exec/
     config.py           client/server config loading
     security.py         token auth interceptor, TLS credentials
     policy.py           tools.yaml allow/deny policy and command analysis
-    cmdlog.py           command log (commands + output, size-based rotation)
+    cmdlog.py           command log (commands + output), size-based rotation of both log files
     skill.py            --install-skill implementation
     claude_skill.md     Claude Code skill text (installed by --install-skill)
 tests/                  unit + localhost integration tests
@@ -195,18 +195,25 @@ remote-exec-server --stop                # SIGTERM; running commands are termina
   foreground, then detaches (new session, no terminal). It returns only once
   the server is listening, so errors such as a port already in use are still
   printed and give a non-zero exit status.
-- The PID is kept in `~/.local/state/remote-exec/server-PORT.pid` and logs go
-  to `~/.local/state/remote-exec/server-PORT.log` (mode 600; honours
-  `$XDG_STATE_HOME`). `--pid-file` / `--log-file` (or `pid_file:` /
-  `log_file:` in the config) choose other files.
+- All files of a background server live in `~/.local/state/remote-exec/`
+  (directory mode 700, files mode 600; honours `$XDG_STATE_HOME`):
+
+  | file | content | other location |
+  |---|---|---|
+  | `server-PORT.pid` | PID | `--pid-file` / `pid_file:` |
+  | `server-PORT.log` | server log incl. audit records, starting with the messages printed before detaching (e.g. a newly generated token file) | `--log-file` / `log_file:` |
+  | `commands-PORT.log` | command log: every command and its output (see below) | `--command-log` / `command_log:` |
+
+  Follow the server with `tail -f ~/.local/state/remote-exec/server-50051.log`.
+  Both logs are rotated by size as described under "Command log" below.
 - `--stop` and `--status` find the server through its pid file, so pass the
   same `--port`/`--listen`/`--config`/`--pid-file` you started it with.
   Several servers on different ports can run side by side.
 - `--stop` waits until the server has exited (up to `--kill-grace` + 15 s).
   A pid file left by a crashed server is ignored, and a PID reused by an
   unrelated process is never signalled.
-- The working directory is not changed, so the default command log is still
-  written to the directory the server was started from.
+- The working directory is not changed: commands sent without `--cwd` run
+  in the directory the server was started from.
 - A background server does not survive a reboot. Use systemd (§12) for that.
 
 ### Allowed programs (`tools.yaml`)
@@ -245,10 +252,11 @@ deny: [ssh]         # deny wins if a program matches both lists
 
 ### Command log
 
-The server writes every command it runs, together with its output, to
-`remote-exec-commands.log` in **the directory it was started from**. Under
-systemd that is the unit's `WorkingDirectory=`. Each line carries the
-execution id, so concurrent commands can be told apart:
+The server writes every command it runs, together with its output, to a
+command log. By default that is `remote-exec-commands.log` in **the directory
+the server was started from** (under systemd, the unit's `WorkingDirectory=`),
+or `~/.local/state/remote-exec/commands-PORT.log` with `--daemon`. Each line
+carries the execution id, so concurrent commands can be told apart:
 
 ```
 2026-10-04 10:00:00.120 [3f2a9c1d0b7e] START client=ipv4:10.0.0.7:51234 cwd="/proj" timeout=0 env_keys="" command="make"
@@ -260,11 +268,14 @@ execution id, so concurrent commands can be told apart:
 
 - **Rotation:** when the file would exceed **10 MB**, it is renamed to
   `remote-exec-commands.<YYYYmmdd-HHMMSS>.log` and a new file is started.
+  The server log file (`--log-file`, or the default file with `--daemon`) is
+  rotated the same way, with the same size limit and retention.
 - **Retention:** rotated files are **all kept** by default; use
   `--command-log-keep N` to keep only the newest N, since long tool output can
   add up quickly.
 - **Options:** `--command-log FILE` (another location), `--command-log-max-mb MB`
-  and `--no-command-log`. The config keys are `command_log`,
+  and `--command-log-keep N` (also used for the server log file), and
+  `--no-command-log`. The config keys are `command_log`,
   `command_log_max_mb`, `command_log_keep` and `no_command_log`.
 - **Privacy:** files are created with mode 600. Environment variable values
   are not logged, but command output is, so treat the files as sensitive.
@@ -595,7 +606,8 @@ uv run pytest            # ~20 s
 - `tests/test_policy.py`: `tools.yaml` (command analysis, deny-wins, globs,
   defaults, reload, enforcement, exit 126).
 - `tests/test_cmdlog.py`: command log (format, partial/long lines, rotation,
-  retention, permissions, default location, disabling).
+  retention, permissions, default location, disabling) and rotation of the
+  server log file.
 
 ## 16. Future extensions
 

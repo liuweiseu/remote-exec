@@ -35,6 +35,81 @@ def _q(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+# ---------------------------------------------------------------- rotation
+# Shared by the command log and the server log (RotatingLogHandler).
+
+
+def open_private_append(path: Path):
+    """Open ``path`` for appending; a new file is created with mode 600."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    return os.fdopen(fd, "a", encoding="utf-8")
+
+
+def rotated_name(path: Path) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    candidate = path.with_name(f"{path.stem}.{stamp}{path.suffix}")
+    n = 1
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem}.{stamp}-{n}{path.suffix}")
+        n += 1
+    return candidate
+
+
+def rotated_files(path: Path) -> list[Path]:
+    """Rotated files of ``path``, oldest first (by last write time, then name)."""
+    files = []
+    for p in path.parent.glob(f"{path.stem}.*{path.suffix}"):
+        if p != path:
+            try:
+                files.append((p.stat().st_mtime, p.name, p))
+            except OSError:
+                pass
+    return [p for _, _, p in sorted(files)]
+
+
+def rotate(path: Path, keep: int) -> None:
+    """Rename ``path`` to a timestamped name and delete all but the ``keep`` newest (0 = keep all)."""
+    os.replace(path, rotated_name(path))
+    if keep:
+        for old in rotated_files(path)[:-keep]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+
+class RotatingLogHandler(logging.FileHandler):
+    """``logging`` file handler with the same size-based rotation as the command log.
+
+    New files are created with mode 600, since the audit records contain command lines.
+    """
+
+    def __init__(self, path: str | os.PathLike, max_bytes: int = int(DEFAULT_MAX_MB * 1024 * 1024), keep: int = 0):
+        self.max_bytes = max_bytes
+        self.keep = keep
+        super().__init__(Path(path).expanduser().absolute(), mode="a", encoding="utf-8")
+
+    def _open(self):
+        return open_private_append(Path(self.baseFilename))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            if self.stream is not None:
+                size = os.fstat(self.stream.fileno()).st_size
+                incoming = len((self.format(record) + self.terminator).encode("utf-8"))
+                if size > 0 and size + incoming > self.max_bytes:
+                    self.stream.close()
+                    self.stream = None
+                    try:
+                        rotate(Path(self.baseFilename), self.keep)
+                    finally:
+                        self.stream = self._open()  # if the rename failed, keep appending
+        except Exception:
+            self.handleError(record)
+            return
+        super().emit(record)
+
+
 class CommandLog:
     def __init__(self, path: str | os.PathLike, max_bytes: int = int(DEFAULT_MAX_MB * 1024 * 1024), keep: int = 0):
         if max_bytes < 1024:
@@ -103,9 +178,8 @@ class CommandLog:
 
     def _open(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        self._file = os.fdopen(fd, "a", encoding="utf-8")
-        self._size = os.fstat(fd).st_size
+        self._file = open_private_append(self.path)
+        self._size = os.fstat(self._file.fileno()).st_size
 
     def _write(self, text: str) -> None:
         if self._file is None:
@@ -123,37 +197,14 @@ class CommandLog:
                 log.error("cannot write command log %s: %s (further errors suppressed)", self.path, exc)
                 self._error_reported = True
 
-    def _rotated_name(self) -> Path:
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        candidate = self.path.with_name(f"{self.path.stem}.{stamp}{self.path.suffix}")
-        n = 1
-        while candidate.exists():
-            candidate = self.path.with_name(f"{self.path.stem}.{stamp}-{n}{self.path.suffix}")
-            n += 1
-        return candidate
-
     def rotated_files(self) -> list[Path]:
         """Rotated files, oldest first (by last write time, then name)."""
-        pattern = f"{self.path.stem}.*{self.path.suffix}"
-        files = []
-        for p in self.path.parent.glob(pattern):
-            if p != self.path:
-                try:
-                    files.append((p.stat().st_mtime, p.name, p))
-                except OSError:
-                    pass
-        return [p for _, _, p in sorted(files)]
+        return rotated_files(self.path)
 
     def _rotate(self) -> None:
         self._file.close()
         self._file = None
         try:
-            os.replace(self.path, self._rotated_name())
-            if self.keep:
-                for old in self.rotated_files()[:-self.keep]:
-                    try:
-                        old.unlink()
-                    except OSError:
-                        pass
+            rotate(self.path, self.keep)
         finally:
             self._open()  # if the rename failed, keep appending to the current file

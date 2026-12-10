@@ -13,7 +13,7 @@ import pytest
 from conftest import free_port, port_in_use, wait_until
 
 from remote_exec.client import CommandRejected, RemoteExecClient
-from remote_exec.cmdlog import MAX_LINE_BYTES, CommandLog
+from remote_exec.cmdlog import MAX_LINE_BYTES, CommandLog, RotatingLogHandler, rotated_files
 
 SERVER = str(Path(sys.executable).parent / "remote-exec-server")
 CLIENT = str(Path(sys.executable).parent / "remote-exec-client")
@@ -113,6 +113,43 @@ def test_rotation_keep_limits_files(tmp_path):
     # the newest records survive
     last = entries(tmp_path / "c.log")[-1]
     assert last[0] == f"{39:012d}"
+
+
+def test_server_log_handler_rotates_like_command_log(tmp_path):
+    import logging
+
+    path = tmp_path / "server.log"
+    handler = RotatingLogHandler(path, max_bytes=2048, keep=2)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger = logging.getLogger("test.rotating")
+    logger.propagate = False
+    logger.addHandler(handler)
+    try:
+        for i in range(100):
+            logger.warning("line %03d %s", i, "z" * 80)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+    rotated = rotated_files(path)
+    assert len(rotated) == 2
+    for f in [*rotated, path]:
+        assert f.stat().st_size <= 2048
+        assert stat.S_IMODE(f.stat().st_mode) == 0o600
+        assert re.fullmatch(r"server(\.\d{8}-\d{6}(-\d+)?)?\.log", f.name)
+    assert path.read_text().splitlines()[-1].startswith("line 099")
+
+
+def test_server_log_handler_keeps_all_by_default(tmp_path):
+    import logging
+
+    path = tmp_path / "server.log"
+    handler = RotatingLogHandler(path, max_bytes=1024)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    for i in range(60):
+        handler.emit(logging.LogRecord("x", logging.INFO, "", 0, "line %03d " + "z" * 60, (i,), None))
+    handler.close()
+    lines = [ln for f in [*rotated_files(path), path] for ln in f.read_text().splitlines()]
+    assert len(lines) == 60  # nothing lost
 
 
 def test_invalid_limits(tmp_path):

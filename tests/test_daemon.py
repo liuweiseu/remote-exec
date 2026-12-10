@@ -15,10 +15,10 @@ from test_cli import SERVER, client
 from remote_exec import daemon
 
 
-def server(*args: str, **kwargs) -> subprocess.CompletedProcess:
-    # Run in the isolated HOME so the default command log stays out of the repo.
-    return subprocess.run([SERVER, *args], capture_output=True, text=True, timeout=60, cwd=os.environ["HOME"],
-                          **kwargs)
+def server(*args: str, cwd=None, **kwargs) -> subprocess.CompletedProcess:
+    # Run in the isolated HOME so a default command log stays out of the repo.
+    return subprocess.run([SERVER, *args], capture_output=True, text=True, timeout=60,
+                          cwd=cwd or os.environ["HOME"], **kwargs)
 
 
 @pytest.fixture
@@ -103,13 +103,21 @@ def test_default_paths_are_per_port(tmp_path, monkeypatch):
 def test_default_pid_and_log_file(tmp_path):
     port = free_port()
     env = {**os.environ, "XDG_STATE_HOME": str(tmp_path)}
+    env_args = ("--token-file", str(tmp_path / "new-token"))  # missing: generated (and logged) at startup
     try:
-        r = server("-D", "--port", str(port), env=env)
+        start_dir = tmp_path / "start-dir"
+        start_dir.mkdir()
+        r = server("-D", "--port", str(port), *env_args, env=env, cwd=start_dir)
         assert r.returncode == 0, r.stderr
         assert (tmp_path / "remote-exec" / f"server-{port}.pid").exists()
         log = tmp_path / "remote-exec" / f"server-{port}.log"
-        assert "listening on" in log.read_text()
+        text = log.read_text()
+        assert "listening on" in text
+        assert "generated a new token file" in text  # logged before detaching, still in the file
         assert stat.S_IMODE(log.stat().st_mode) == 0o600
+        commands = tmp_path / "remote-exec" / f"commands-{port}.log"
+        assert commands.exists() and str(commands) in r.stdout
+        assert list(start_dir.iterdir()) == []  # nothing written to the directory it was started from
         assert stat.S_IMODE(log.parent.stat().st_mode) == 0o700
         assert f"--stop --port {port}" in r.stdout
         assert server("--status", "--port", str(port), env=env).returncode == 0

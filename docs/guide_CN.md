@@ -54,7 +54,7 @@ src/remote_exec/
     config.py           client/server 配置加载
     security.py         token 认证拦截器、TLS 凭据
     policy.py           tools.yaml 的 allow/deny 策略与命令解析
-    cmdlog.py           命令日志（命令与输出，按大小轮转）
+    cmdlog.py           命令日志（命令与输出），以及两种日志文件的按大小轮转
     skill.py            --install-skill 的实现
     claude_skill.md     Claude Code skill 文本（由 --install-skill 安装）
 tests/                  单元测试 + localhost 集成测试
@@ -176,14 +176,22 @@ remote-exec-server --stop                # 发送 SIGTERM；正在执行的命�
 
 - `-D` 先在前台检查配置（token、`tools.yaml`、命令日志），然后脱离终端（新会话、无控制终端）。
   它要等 server 真正开始监听后才返回，所以端口被占用之类的错误仍会打印出来，并以非零退出码退出。
-- PID 保存在 `~/.local/state/remote-exec/server-PORT.pid`，日志写入
-  `~/.local/state/remote-exec/server-PORT.log`（权限 600；支持 `$XDG_STATE_HOME`）。
-  可以用 `--pid-file` / `--log-file`（或配置中的 `pid_file:` / `log_file:`）指定其他文件。
+- 后台 server 的所有文件都在 `~/.local/state/remote-exec/` 下（目录权限 700，文件权限 600；
+  支持 `$XDG_STATE_HOME`）：
+
+  | 文件 | 内容 | 改用其他位置 |
+  |---|---|---|
+  | `server-PORT.pid` | PID | `--pid-file` / `pid_file:` |
+  | `server-PORT.log` | server 日志（含审计记录），也包括转入后台前打印的信息（如新生成的 token 文件） | `--log-file` / `log_file:` |
+  | `commands-PORT.log` | 命令日志：每条命令及其输出（见下文） | `--command-log` / `command_log:` |
+
+  可以用 `tail -f ~/.local/state/remote-exec/server-50051.log` 实时查看 server 日志。
+  两种日志都按大小轮转，规则见下文"命令日志"。
 - `--stop` 和 `--status` 通过 pid 文件找到 server，因此要传入与启动时相同的
   `--port`/`--listen`/`--config`/`--pid-file`。不同端口上的多个 server 可以同时运行。
 - `--stop` 会等待 server 真正退出（最多 `--kill-grace` + 15 秒）。崩溃后残留的 pid 文件会被忽略，
   被无关进程复用的 PID 不会收到信号。
-- 不会切换工作目录，所以默认的命令日志仍写在启动 server 时所在的目录。
+- 不会切换工作目录：没有指定 `--cwd` 的命令，在启动 server 时所在的目录中执行。
 - 后台 server 在重启后不会自动恢复，需要开机自启请使用 systemd（§12）。
 
 ### 允许运行的程序（`tools.yaml`）
@@ -214,8 +222,10 @@ deny: [ssh]         # 同一程序在两个列表中都匹配时，deny 优先
 
 ### 命令日志
 
-server 会把执行的每条命令及其输出写入 `remote-exec-commands.log`，位置是**启动 server 时所在的目录**。
-用 systemd 运行时就是 unit 中 `WorkingDirectory=` 指定的目录。每行都带执行 ID，并发执行的命令可以区分开：
+server 会把执行的每条命令及其输出写入命令日志。默认是**启动 server 时所在目录**下的
+`remote-exec-commands.log`（用 systemd 运行时就是 unit 中 `WorkingDirectory=` 指定的目录）；
+使用 `--daemon` 时则是 `~/.local/state/remote-exec/commands-PORT.log`。每行都带执行 ID，
+并发执行的命令可以区分开：
 
 ```
 2026-10-04 10:00:00.120 [3f2a9c1d0b7e] START client=ipv4:10.0.0.7:51234 cwd="/proj" timeout=0 env_keys="" command="make"
@@ -226,10 +236,12 @@ server 会把执行的每条命令及其输出写入 `remote-exec-commands.log`�
 ```
 
 - **文件轮转：** 文件即将超过 **10 MB** 时，改名为 `remote-exec-commands.<YYYYmmdd-HHMMSS>.log`，
-  然后新建文件继续写。
+  然后新建文件继续写。server 日志文件（`--log-file`，或 `--daemon` 的默认文件）也按同样的方式轮转，
+  大小上限和保留数量相同。
 - **保留策略：** 默认**保留所有**存档文件。工具输出可能很大，可以用 `--command-log-keep N`
   只保留最新的 N 个。
-- **选项：** `--command-log FILE`（改位置）、`--command-log-max-mb MB`、`--no-command-log`。
+- **选项：** `--command-log FILE`（改位置）、`--command-log-max-mb MB` 和 `--command-log-keep N`
+  （同样作用于 server 日志文件）、`--no-command-log`。
   对应的配置项为 `command_log`、`command_log_max_mb`、`command_log_keep`、`no_command_log`。
 - **隐私：** 文件权限为 600。环境变量的值不会被记录，但命令输出会，请把这些文件当作敏感信息对待。
 - **可靠性：** 磁盘满等写入错误只会在 server 日志中报告一次，不会中断命令执行。
@@ -512,7 +524,8 @@ uv run pytest            # 约 20 秒
   报告绑定失败、残留或被复用的 PID、停止时终止正在执行的命令）。
 - `tests/test_add_server.py`：`--add`（保留注释的配置修改、替换条目、用假 ssh 跑通完整流程、文件权限、错误处理）。
 - `tests/test_policy.py`：`tools.yaml`（命令解析、deny 优先、通配符、默认值、自动重新加载、拦截、退出码 126）。
-- `tests/test_cmdlog.py`：命令日志（格式、不完整行和超长行、轮转、保留数量、文件权限、默认位置、关闭）。
+- `tests/test_cmdlog.py`：命令日志（格式、不完整行和超长行、轮转、保留数量、文件权限、默认位置、关闭），
+  以及 server 日志文件的轮转。
 
 ## 16. 未来扩展
 

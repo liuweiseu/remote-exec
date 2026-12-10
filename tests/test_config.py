@@ -137,6 +137,19 @@ def test_server_config_file_and_override(tmp_path):
     assert (settings.host, settings.port) == ("0.0.0.0", 6002)
 
 
+def test_default_command_log_location(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.chdir(tmp_path)
+    settings, _ = settings_for(["--port", "6000"])  # foreground: current directory, as before
+    assert settings.command_log == str(tmp_path / "remote-exec-commands.log")
+    settings, _ = settings_for(["--port", "6000", "--daemon"])  # background: with the other daemon files
+    assert settings.command_log == str(tmp_path / "state" / "remote-exec" / "commands-6000.log")
+    settings, _ = settings_for(["--daemon", "--command-log", "my.log"])  # explicit path wins
+    assert settings.command_log == str(tmp_path / "my.log")
+    settings, _ = settings_for(["--daemon", "--no-command-log"])
+    assert settings.command_log is None
+
+
 def test_server_config_unknown_key(tmp_path):
     with pytest.raises(ConfigError, match="unknown"):
         load_server_config(write(tmp_path, "hots: x\n"))

@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, daemon
-from .cmdlog import DEFAULT_COMMAND_LOG, DEFAULT_MAX_MB, CommandLog
+from .cmdlog import DEFAULT_COMMAND_LOG, DEFAULT_MAX_MB, CommandLog, RotatingLogHandler
 from .config import (
     DEFAULT_HOST,
     DEFAULT_PORT,
@@ -43,7 +43,7 @@ DEFAULTS = {
     "allow_root": False,
     "listen": None,
     "tools": None,
-    "command_log": DEFAULT_COMMAND_LOG,
+    "command_log": None,  # default depends on the mode, see resolve_settings()
     "command_log_max_mb": DEFAULT_MAX_MB,
     "command_log_keep": 0,
     "no_command_log": False,
@@ -109,15 +109,16 @@ def build_parser() -> argparse.ArgumentParser:
     lg = p.add_argument_group("logging")
     lg.add_argument("--log-level", help="DEBUG, INFO, WARNING, ERROR (default: INFO)")
     lg.add_argument("--log-file", metavar="FILE",
-                    help=f"also append logs to FILE (default: stderr only; with --daemon: "
-                    f"{daemon.state_dir()}/server-PORT.log)")
+                    help=f"also append logs to FILE, rotated like the command log (default: stderr only; "
+                    f"with --daemon: {daemon.state_dir()}/server-PORT.log)")
     lg.add_argument("--command-log", metavar="FILE",
                     help=f"file recording every command and its output (default: ./{DEFAULT_COMMAND_LOG} "
-                    "in the directory the server is started from)")
+                    f"in the directory the server is started from; with --daemon: "
+                    f"{daemon.state_dir()}/commands-PORT.log)")
     lg.add_argument("--command-log-max-mb", type=float, metavar="MB",
-                    help=f"start a new command log file when it would exceed MB (default: {DEFAULT_MAX_MB:g})")
+                    help=f"start a new command log / log file when it would exceed MB (default: {DEFAULT_MAX_MB:g})")
     lg.add_argument("--command-log-keep", type=int, metavar="N",
-                    help="keep only the N most recent rotated command logs (default: 0 = keep all)")
+                    help="keep only the N most recent rotated command logs / log files (default: 0 = keep all)")
     lg.add_argument("--no-command-log", action="store_true", default=None, help="do not write a command log")
     p.add_argument("-v", "--version", action="version", version=f"%(prog)s {__version__}")
     return p
@@ -150,12 +151,15 @@ def resolve_options(args: argparse.Namespace) -> dict:
     return opts
 
 
-def resolve_settings(args: argparse.Namespace) -> tuple[ServerSettings, dict]:
-    opts = resolve_options(args)
+def resolve_settings(args: argparse.Namespace, opts: dict | None = None) -> tuple[ServerSettings, dict]:
+    opts = opts or resolve_options(args)
     command_log = None
-    if not opts["no_command_log"] and opts["command_log"] not in (None, False, ""):
+    if not opts["no_command_log"] and opts["command_log"] not in (False, ""):
+        path = opts["command_log"]
+        if path is None:  # not configured: next to the other daemon files, or in the current directory
+            path = daemon.default_command_log(opts["port"]) if opts.get("daemon") else DEFAULT_COMMAND_LOG
         # Relative paths are relative to the directory the server is started from.
-        command_log = os.path.abspath(os.path.expanduser(str(opts["command_log"])))
+        command_log = os.path.abspath(os.path.expanduser(str(path)))
 
     token = load_or_create_token(opts["token_file"] or DEFAULT_TOKEN_FILE)
     settings = ServerSettings(
@@ -196,10 +200,11 @@ def check_safety(settings: ServerSettings, opts: dict) -> None:
         log.warning("TLS is disabled: traffic (including the token) is unencrypted; use only over a trusted/encrypted network such as WireGuard/Tailscale")
 
 
-def setup_logging(level: str, log_file: str | None, stderr: bool = True) -> None:
+def setup_logging(level: str, log_file: str | os.PathLike | None, stderr: bool = True,
+                  max_mb: float = DEFAULT_MAX_MB, keep: int = 0) -> None:
     handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)] if stderr else []
     if log_file:
-        handlers.append(logging.FileHandler(os.path.expanduser(log_file)))
+        handlers.append(RotatingLogHandler(log_file, int(float(max_mb) * 1024 * 1024), int(keep)))
     logging.basicConfig(
         level=getattr(logging, str(level).upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -240,13 +245,16 @@ def do_status(opts: dict) -> int:
     return 0
 
 
+def _setup_file_logging(opts: dict, log_file: Path | str | None, stderr: bool = True) -> None:
+    setup_logging(opts["log_level"], log_file, stderr=stderr,
+                  max_mb=opts["command_log_max_mb"], keep=opts["command_log_keep"])
+
+
 def do_daemon(settings: ServerSettings, opts: dict) -> int:
     log_file = _log_file(opts)
-    log_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    log_file.touch(mode=0o600, exist_ok=True)  # fail here, in the terminal, if not writable
 
     def run(notify: daemon.Notify) -> int:
-        setup_logging(opts["log_level"], str(log_file), stderr=False)
+        _setup_file_logging(opts, log_file, stderr=False)
         try:
             asyncio.run(_run(settings, on_started=lambda port: notify(None)))
         except Exception as exc:
@@ -260,8 +268,9 @@ def do_daemon(settings: ServerSettings, opts: dict) -> int:
         print(f"remote-exec-server: error: {msg} (log: {log_file})", file=sys.stderr)
         return 1
     print(f"remote-exec-server: started in the background (pid {msg}) on {format_address(settings.host, settings.port)}")
-    print(f"  log: {log_file}")
-    print(f"  stop: remote-exec-server --stop{_same_args_hint(opts)}")
+    print(f"  log:      {log_file}")
+    print(f"  commands: {settings.command_log or '(disabled)'}")
+    print(f"  stop:     remote-exec-server --stop{_same_args_hint(opts)}")
     return 0
 
 
@@ -302,10 +311,15 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return do_stop(opts) if args.stop else do_status(opts)
     try:
-        # Logging first so config warnings (e.g. token file permissions) are shown.
-        setup_logging(args.log_level or "INFO", args.log_file)
-        settings, opts = resolve_settings(args)
-        setup_logging(opts["log_level"], opts["log_file"])
+        setup_logging(args.log_level or "INFO", None)
+        opts = resolve_options(args)
+        # Open the log file before anything is logged, so that startup messages (e.g. a newly
+        # generated token file) also end up there, not only on the terminal.
+        log_file = _log_file(opts) if args.daemon else opts["log_file"]
+        if args.daemon:
+            log_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _setup_file_logging(opts, log_file)
+        settings, opts = resolve_settings(args, opts)
         check_safety(settings, opts)
         PolicyProvider(settings.tools_file, required=settings.tools_required)  # validate tools.yaml early
         if settings.command_log:  # fail now, not on the first command, if the log is not writable

@@ -31,6 +31,10 @@ def default_log_file(port: int) -> Path:
     return state_dir() / f"server-{port}.log"
 
 
+def default_command_log(port: int) -> Path:
+    return state_dir() / f"commands-{port}.log"
+
+
 def _is_server_process(pid: int) -> bool:
     try:
         os.kill(pid, 0)
