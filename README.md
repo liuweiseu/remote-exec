@@ -20,7 +20,8 @@ uv tool install remote-exec-grpc     # provides remote-exec-server and remote-ex
 random token in `~/.config/remote-exec/token`; clients must present it.
 
 ```bash
-remote-exec-server --host 0.0.0.0
+remote-exec-server --host 0.0.0.0 -D      # -D: run in the background
+remote-exec-server --status               # is it running?   --stop: stop it
 ```
 
 **2. On your local machine**, register the server. This fetches its token over

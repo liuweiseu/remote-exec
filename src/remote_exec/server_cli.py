@@ -10,9 +10,17 @@ import signal
 import sys
 from pathlib import Path
 
-from . import __version__
+from . import __version__, daemon
 from .cmdlog import DEFAULT_COMMAND_LOG, DEFAULT_MAX_MB, CommandLog
-from .config import DEFAULT_HOST, DEFAULT_PORT, ConfigError, load_server_config, split_host_port, validate_port
+from .config import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    ConfigError,
+    format_address,
+    load_server_config,
+    split_host_port,
+    validate_port,
+)
 from .policy import DEFAULT_TOOLS_FILE, PolicyError, PolicyProvider
 from .security import DEFAULT_TOKEN_FILE, SecurityError, generate_token_file, is_loopback_host, read_secret_file
 from .server import ServerSettings, serve
@@ -39,6 +47,7 @@ DEFAULTS = {
     "command_log_max_mb": DEFAULT_MAX_MB,
     "command_log_keep": 0,
     "no_command_log": False,
+    "pid_file": None,
 }
 
 
@@ -56,6 +65,19 @@ def build_parser() -> argparse.ArgumentParser:
     addr.add_argument("--port", type=int, help=f"TCP port (default: {DEFAULT_PORT})")
     addr.add_argument("--listen", metavar="HOST:PORT", help="shorthand for --host and --port, e.g. 0.0.0.0:50051")
     p.add_argument("--config", metavar="FILE", help="YAML file with server settings (CLI options override it)")
+
+    bg = p.add_argument_group(
+        "background mode",
+        "Use the same --port/--listen/--config/--pid-file for --stop and --status as for --daemon. "
+        "Under systemd or another process manager, run in the foreground (no --daemon).")
+    mode = bg.add_mutually_exclusive_group()
+    mode.add_argument("-D", "--daemon", action="store_true", default=None,
+                      help="run in the background; returns once the server is listening")
+    mode.add_argument("--stop", action="store_true", default=None, help="stop the background server and exit")
+    mode.add_argument("--status", action="store_true", default=None,
+                      help="show whether the background server is running (exit 0) or not (exit 3)")
+    bg.add_argument("--pid-file", metavar="FILE",
+                    help=f"pid file of the background server (default: {daemon.state_dir()}/server-PORT.pid)")
 
     sec = p.add_argument_group("security")
     sec.add_argument("--token-file", metavar="FILE",
@@ -86,7 +108,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     lg = p.add_argument_group("logging")
     lg.add_argument("--log-level", help="DEBUG, INFO, WARNING, ERROR (default: INFO)")
-    lg.add_argument("--log-file", metavar="FILE", help="also append logs to FILE (default: stderr only)")
+    lg.add_argument("--log-file", metavar="FILE",
+                    help=f"also append logs to FILE (default: stderr only; with --daemon: "
+                    f"{daemon.state_dir()}/server-PORT.log)")
     lg.add_argument("--command-log", metavar="FILE",
                     help=f"file recording every command and its output (default: ./{DEFAULT_COMMAND_LOG} "
                     "in the directory the server is started from)")
@@ -99,7 +123,8 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def resolve_settings(args: argparse.Namespace) -> tuple[ServerSettings, dict]:
+def resolve_options(args: argparse.Namespace) -> dict:
+    """Merge defaults, config file and command line, and validate them (no side effects)."""
     if args.listen and (args.host is not None or args.port is not None):
         raise ConfigError("--listen cannot be combined with --host/--port")
     # Precedence: defaults < config file < command line; "listen" expands to host+port.
@@ -122,6 +147,11 @@ def resolve_settings(args: argparse.Namespace) -> tuple[ServerSettings, dict]:
         raise ConfigError("command_log_max_mb must be at least 0.001 (1 KiB)")
     if int(opts["command_log_keep"]) < 0:
         raise ConfigError("command_log_keep must be >= 0")
+    return opts
+
+
+def resolve_settings(args: argparse.Namespace) -> tuple[ServerSettings, dict]:
+    opts = resolve_options(args)
     command_log = None
     if not opts["no_command_log"] and opts["command_log"] not in (None, False, ""):
         # Relative paths are relative to the directory the server is started from.
@@ -166,8 +196,8 @@ def check_safety(settings: ServerSettings, opts: dict) -> None:
         log.warning("TLS is disabled: traffic (including the token) is unencrypted; use only over a trusted/encrypted network such as WireGuard/Tailscale")
 
 
-def setup_logging(level: str, log_file: str | None) -> None:
-    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
+def setup_logging(level: str, log_file: str | None, stderr: bool = True) -> None:
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)] if stderr else []
     if log_file:
         handlers.append(logging.FileHandler(os.path.expanduser(log_file)))
     logging.basicConfig(
@@ -178,12 +208,67 @@ def setup_logging(level: str, log_file: str | None) -> None:
     )
 
 
-async def _run(settings: ServerSettings) -> None:
+async def _run(settings: ServerSettings, on_started=None) -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
-    await serve(settings, stop)
+    await serve(settings, stop, on_started)
+
+
+def _pid_file(opts: dict) -> Path:
+    return Path(opts["pid_file"]).expanduser() if opts["pid_file"] else daemon.default_pid_file(opts["port"])
+
+
+def _log_file(opts: dict) -> Path:
+    return Path(opts["log_file"]).expanduser() if opts["log_file"] else daemon.default_log_file(opts["port"])
+
+
+def do_stop(opts: dict) -> int:
+    ok, msg = daemon.stop(_pid_file(opts), timeout=float(opts["kill_grace"]) + 15)
+    print(f"remote-exec-server: {msg}", file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
+def do_status(opts: dict) -> int:
+    pid_file = _pid_file(opts)
+    pid = daemon.running_pid(pid_file)
+    if pid is None:
+        print(f"remote-exec-server: not running (pid file {pid_file})")
+        return 3
+    print(f"remote-exec-server: running (pid {pid}, pid file {pid_file}, log {_log_file(opts)})")
+    return 0
+
+
+def do_daemon(settings: ServerSettings, opts: dict) -> int:
+    log_file = _log_file(opts)
+    log_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    log_file.touch(mode=0o600, exist_ok=True)  # fail here, in the terminal, if not writable
+
+    def run(notify: daemon.Notify) -> int:
+        setup_logging(opts["log_level"], str(log_file), stderr=False)
+        try:
+            asyncio.run(_run(settings, on_started=lambda port: notify(None)))
+        except Exception as exc:
+            log.error("server failed: %s", exc)
+            notify(str(exc))
+            return 1
+        return 0
+
+    ok, msg = daemon.start(_pid_file(opts), run)
+    if not ok:
+        print(f"remote-exec-server: error: {msg} (log: {log_file})", file=sys.stderr)
+        return 1
+    print(f"remote-exec-server: started in the background (pid {msg}) on {format_address(settings.host, settings.port)}")
+    print(f"  log: {log_file}")
+    print(f"  stop: remote-exec-server --stop{_same_args_hint(opts)}")
+    return 0
+
+
+def _same_args_hint(opts: dict) -> str:
+    if opts["pid_file"]:
+        return f" --pid-file {opts['pid_file']}"
+    return "" if opts["port"] == DEFAULT_PORT else f" --port {opts['port']}"
 
 
 def do_generate_token(path: str, force: bool) -> int:
@@ -209,6 +294,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.generate_token:
         return do_generate_token(args.generate_token, bool(args.force))
+    if args.stop or args.status:
+        try:
+            opts = resolve_options(args)
+        except ConfigError as exc:
+            print(f"remote-exec-server: error: {exc}", file=sys.stderr)
+            return 2
+        return do_stop(opts) if args.stop else do_status(opts)
     try:
         # Logging first so config warnings (e.g. token file permissions) are shown.
         setup_logging(args.log_level or "INFO", args.log_file)
@@ -221,6 +313,8 @@ def main(argv: list[str] | None = None) -> int:
     except (ConfigError, SecurityError, PolicyError, OSError) as exc:
         print(f"remote-exec-server: error: {exc}", file=sys.stderr)
         return 2
+    if args.daemon:
+        return do_daemon(settings, opts)
     try:
         asyncio.run(_run(settings))
     except OSError as exc:

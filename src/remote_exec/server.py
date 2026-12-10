@@ -17,6 +17,7 @@ import re
 import socket
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import grpc
@@ -47,6 +48,9 @@ SERVER_OPTIONS = [
     ("grpc.keepalive_permit_without_calls", 1),
     ("grpc.http2.min_recv_ping_interval_without_data_ms", 10_000),
     ("grpc.http2.max_ping_strikes", 0),
+    # gRPC enables SO_REUSEPORT by default, which lets a second server silently
+    # share the port (and its clients). Fail with "address in use" instead.
+    ("grpc.so_reuseport", 0),
 ]
 
 
@@ -247,13 +251,17 @@ class RemoteExecServer:
 
     async def start(self) -> int:
         s = self.settings
-        if s.tls_cert:
-            creds = server_credentials(s.tls_cert, s.tls_key, s.tls_client_ca)
-            port = self._server.add_secure_port(s.address, creds)
-        else:
-            port = self._server.add_insecure_port(s.address)
+        try:
+            if s.tls_cert:
+                creds = server_credentials(s.tls_cert, s.tls_key, s.tls_client_ca)
+                port = self._server.add_secure_port(s.address, creds)
+            else:
+                port = self._server.add_insecure_port(s.address)
+        except RuntimeError:  # grpcio raises RuntimeError("Failed to bind ...")
+            port = 0
         if not port:
-            raise OSError(f"failed to bind {s.address}")
+            raise OSError(f"cannot listen on {s.address}: address already in use or not available "
+                          "(is another remote-exec-server running on this port?)")
         await self._server.start()
         self.bound_port = port
         log.info(
@@ -281,9 +289,12 @@ class RemoteExecServer:
         await self._server.wait_for_termination()
 
 
-async def serve(settings: ServerSettings, stop_event: asyncio.Event | None = None) -> None:
+async def serve(settings: ServerSettings, stop_event: asyncio.Event | None = None,
+                on_started: Callable[[int], None] | None = None) -> None:
     server = RemoteExecServer(settings)
     await server.start()
+    if on_started:
+        on_started(server.bound_port)
     stop_event = stop_event or asyncio.Event()
     try:
         await stop_event.wait()

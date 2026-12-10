@@ -51,6 +51,7 @@ src/remote_exec/
     executor.py         subprocess management (no gRPC dependency)
     server.py           gRPC servicer, validation, audit log, lifecycle
     server_cli.py       remote-exec-server entry point
+    daemon.py           --daemon / --stop / --status (pid file, detaching)
     client.py           async client library
     client_cli.py       remote-exec-client entry point
     add_server.py       --add: fetch a token over SSH, add a server to the config
@@ -178,6 +179,35 @@ Safety rules enforced at startup:
 Other options: `--shell` (default `/bin/bash`), `--max-concurrent` (32),
 `--max-timeout`, `--kill-grace` (5s), `--log-level`, `--log-file`. See
 `remote-exec-server --help` and [examples/server.yaml](../examples/server.yaml).
+
+### Background mode
+
+By default the server runs in the foreground (needed under systemd, see §12).
+To run it in the background from a shell:
+
+```bash
+remote-exec-server --host 0.0.0.0 -D     # --daemon
+remote-exec-server --status              # exit 0 = running, 3 = not running
+remote-exec-server --stop                # SIGTERM; running commands are terminated
+```
+
+- `-D` checks the configuration (token, `tools.yaml`, command log) in the
+  foreground, then detaches (new session, no terminal). It returns only once
+  the server is listening, so errors such as a port already in use are still
+  printed and give a non-zero exit status.
+- The PID is kept in `~/.local/state/remote-exec/server-PORT.pid` and logs go
+  to `~/.local/state/remote-exec/server-PORT.log` (mode 600; honours
+  `$XDG_STATE_HOME`). `--pid-file` / `--log-file` (or `pid_file:` /
+  `log_file:` in the config) choose other files.
+- `--stop` and `--status` find the server through its pid file, so pass the
+  same `--port`/`--listen`/`--config`/`--pid-file` you started it with.
+  Several servers on different ports can run side by side.
+- `--stop` waits until the server has exited (up to `--kill-grace` + 15 s).
+  A pid file left by a crashed server is ignored, and a PID reused by an
+  unrelated process is never signalled.
+- The working directory is not changed, so the default command log is still
+  written to the directory the server was started from.
+- A background server does not survive a reboot. Use systemd (§12) for that.
 
 ### Allowed programs (`tools.yaml`)
 
@@ -452,6 +482,8 @@ journalctl -u remote-exec-server -f
 The unit runs as an unprivileged user (`User=`). It shows how to set host,
 port, token, config file and log level/file. On stop, the cgroup-based
 `KillMode` also removes any process that escaped its process group.
+Do not add `--daemon` to `ExecStart=`: systemd expects the process to stay in
+the foreground (`Type=simple`).
 
 ## 13. Security considerations
 
@@ -555,6 +587,9 @@ uv run pytest            # ~20 s
 - `tests/test_token.py`: `--generate-token` (permissions, randomness, `--force`,
   no overwrite on concurrent creation, generated token authenticates) and the
   client's loopback token fallback.
+- `tests/test_daemon.py`: `--daemon`/`--stop`/`--status` (detaching, pid and
+  log files, second start refused, bind errors reported, stale or reused
+  PIDs, running commands terminated on stop).
 - `tests/test_add_server.py`: `--add` (comment-preserving config edits,
   replacing entries, end-to-end flow with a fake `ssh`, file modes, errors).
 - `tests/test_policy.py`: `tools.yaml` (command analysis, deny-wins, globs,

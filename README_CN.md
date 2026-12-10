@@ -18,7 +18,8 @@ uv tool install remote-exec-grpc     # 提供 remote-exec-server 和 remote-exec
 client 必须提供它才能连接。
 
 ```bash
-remote-exec-server --host 0.0.0.0
+remote-exec-server --host 0.0.0.0 -D      # -D：在后台运行
+remote-exec-server --status               # 查看是否在运行；--stop 停止
 ```
 
 **2. 在本地机器上**注册这台 server。它会通过 SSH 取回 token，并自动写好

@@ -47,6 +47,7 @@ src/remote_exec/
     executor.py         子进程管理（不依赖 gRPC）
     server.py           gRPC servicer、参数校验、审计日志、生命周期管理
     server_cli.py       remote-exec-server 入口
+    daemon.py           --daemon / --stop / --status（pid 文件、脱离终端）
     client.py           异步 client 库
     client_cli.py       remote-exec-client 入口
     add_server.py       --add 的实现：通过 SSH 获取 token，把 server 写入配置
@@ -162,6 +163,28 @@ remote-exec-server --generate-token --force   # 更换 token（使用旧 token �
 其他选项：`--shell`（默认 `/bin/bash`）、`--max-concurrent`（32）、`--max-timeout`、
 `--kill-grace`（5 秒）、`--log-level`、`--log-file`。详见 `remote-exec-server --help` 和
 [examples/server.yaml](../examples/server.yaml)。
+
+### 后台运行
+
+server 默认在前台运行（systemd 需要这样，见 §12）。在 shell 中想让它在后台运行：
+
+```bash
+remote-exec-server --host 0.0.0.0 -D     # 即 --daemon
+remote-exec-server --status              # 退出码 0 = 正在运行，3 = 未运行
+remote-exec-server --stop                # 发送 SIGTERM；正在执行的命令会被终止
+```
+
+- `-D` 先在前台检查配置（token、`tools.yaml`、命令日志），然后脱离终端（新会话、无控制终端）。
+  它要等 server 真正开始监听后才返回，所以端口被占用之类的错误仍会打印出来，并以非零退出码退出。
+- PID 保存在 `~/.local/state/remote-exec/server-PORT.pid`，日志写入
+  `~/.local/state/remote-exec/server-PORT.log`（权限 600；支持 `$XDG_STATE_HOME`）。
+  可以用 `--pid-file` / `--log-file`（或配置中的 `pid_file:` / `log_file:`）指定其他文件。
+- `--stop` 和 `--status` 通过 pid 文件找到 server，因此要传入与启动时相同的
+  `--port`/`--listen`/`--config`/`--pid-file`。不同端口上的多个 server 可以同时运行。
+- `--stop` 会等待 server 真正退出（最多 `--kill-grace` + 15 秒）。崩溃后残留的 pid 文件会被忽略，
+  被无关进程复用的 PID 不会收到信号。
+- 不会切换工作目录，所以默认的命令日志仍写在启动 server 时所在的目录。
+- 后台 server 在重启后不会自动恢复，需要开机自启请使用 systemd（§12）。
 
 ### 允许运行的程序（`tools.yaml`）
 
@@ -404,6 +427,7 @@ journalctl -u remote-exec-server -f
 
 该 unit 以非特权用户（`User=`）运行，并演示了如何指定 host、port、token、配置文件以及日志级别/
 日志文件。停止服务时，基于 cgroup 的 `KillMode` 还会清理所有逃逸出进程组的进程。
+不要在 `ExecStart=` 中加 `--daemon`：systemd 要求进程保持在前台（`Type=simple`）。
 
 ## 13. 安全注意事项
 
@@ -484,6 +508,8 @@ uv run pytest            # 约 20 秒
 - `tests/test_skill.py`：`--install-skill`（默认/自定义目录、更新、`--force`）。
 - `tests/test_token.py`：`--generate-token`（文件权限、随机性、`--force`、并发创建时不覆盖、
   生成的 token 可通过认证），以及 client 对本机地址的 token 回退。
+- `tests/test_daemon.py`：`--daemon`/`--stop`/`--status`（脱离终端、pid 与日志文件、拒绝重复启动、
+  报告绑定失败、残留或被复用的 PID、停止时终止正在执行的命令）。
 - `tests/test_add_server.py`：`--add`（保留注释的配置修改、替换条目、用假 ssh 跑通完整流程、文件权限、错误处理）。
 - `tests/test_policy.py`：`tools.yaml`（命令解析、deny 优先、通配符、默认值、自动重新加载、拦截、退出码 126）。
 - `tests/test_cmdlog.py`：命令日志（格式、不完整行和超长行、轮转、保留数量、文件权限、默认位置、关闭）。
