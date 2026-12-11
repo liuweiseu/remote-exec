@@ -117,6 +117,28 @@ remote-exec-client install-skill                          # 可选：让 Claude 
 由配置文件将它映射到具体的 host 和 port，详见 [§9 Client 配置](#9-client-配置)。
 `remote-exec-client list` 可以列出所有已配置的名称及其地址。
 
+### Tab 自动补全
+
+两个命令都支持 bash、zsh、fish 和 PowerShell 的自动补全。每种 shell 执行一次安装，然后打开新的终端：
+
+```bash
+remote-exec-client --install-completion
+remote-exec-server --install-completion
+```
+
+安装时会写入补全脚本，并在 shell 的启动文件（如 `~/.bashrc`、`~/.zshrc`）里加载它。
+想查看脚本内容或自己安装，可以用 `--show-completion` 打印出来。
+
+可以补全的内容：
+
+- 两个命令的子命令和选项；
+- `run`、`ping` 的 `SERVER`：client 配置文件里的 server 名称（会遵循 `--config` 和
+  `$REMOTE_EXEC_CONFIG`），zsh/fish 下还会显示其描述或地址；
+- `add` 的 `NAME` 和 `--ssh`：`~/.ssh/config` 及其 `Include` 的文件中的 `Host` 别名（跳过通配符）；
+- `--config`、`--log-file` 等文件参数回退到文件名补全（bash、zsh）。
+
+补全时会实际运行命令；如果配置文件有错误，只是不给出建议，不会报错。
+
 ## 5. 开发环境
 
 ```bash
@@ -545,6 +567,8 @@ uv run pytest            # 约 20 秒
 - `tests/test_policy.py`：`tools.yaml`（命令解析、deny 优先、通配符、默认值、自动重新加载、拦截、退出码 126）。
 - `tests/test_cmdlog.py`：命令日志（格式、不完整行和超长行、轮转、保留数量、文件权限、默认位置、关闭），
   以及 server 日志文件的轮转。
+- `tests/test_completion.py`：Tab 自动补全（子命令、配置文件中的 server 名称、
+  `~/.ssh/config` 中的 host（含 `Include`）、配置文件有错误的情况）。
 
 ## 16. 未来扩展
 

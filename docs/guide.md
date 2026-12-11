@@ -130,6 +130,32 @@ remote-exec-client install-skill                          # optional: let Claude
 [§9 Client configuration](#9-client-configuration). `remote-exec-client list`
 shows all configured names and their addresses.
 
+### Tab completion
+
+Both commands support shell completion for bash, zsh, fish and PowerShell.
+Install it once per shell, then open a new terminal:
+
+```bash
+remote-exec-client --install-completion
+remote-exec-server --install-completion
+```
+
+This writes a completion script and sources it from your shell's startup file
+(e.g. `~/.bashrc` or `~/.zshrc`). To inspect or install the script yourself,
+print it with `--show-completion`.
+
+What is completed:
+
+- subcommands and options of both commands;
+- `SERVER` in `run` and `ping`: the server names in the client config (honouring
+  `--config` and `$REMOTE_EXEC_CONFIG`), with their description or address in zsh/fish;
+- `NAME` and `--ssh` in `add`: the `Host` aliases in `~/.ssh/config` and the files
+  it `Include`s (wildcard patterns are skipped);
+- file-name options such as `--config` or `--log-file` fall back to file completion
+  (bash, zsh).
+
+Completion runs the command, so a config with errors simply yields no suggestions.
+
 ## 5. Development environment
 
 ```bash
@@ -633,6 +659,8 @@ uv run pytest            # ~20 s
 - `tests/test_cmdlog.py`: command log (format, partial/long lines, rotation,
   retention, permissions, default location, disabling) and rotation of the
   server log file.
+- `tests/test_completion.py`: tab completion (subcommands, server names from
+  the config, `~/.ssh/config` hosts including `Include`, broken configs).
 
 ## 16. Future extensions
 

@@ -59,6 +59,35 @@ def ssh_hostname(target: str) -> str:
     return target.rpartition("@")[2]
 
 
+def ssh_config_hosts(path: Path | None = None, _seen: set | None = None) -> list[str]:
+    """Concrete ``Host`` aliases from ``~/.ssh/config`` (and files it ``Include``s), for completion."""
+    ssh_dir = Path("~/.ssh").expanduser()
+    path = path or ssh_dir / "config"
+    seen = _seen if _seen is not None else set()
+    if path in seen:
+        return []
+    seen.add(path)
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    hosts: list[str] = []
+    for line in lines:
+        words = line.split("#", 1)[0].replace("=", " ", 1).split()
+        if len(words) < 2:
+            continue
+        key = words[0].lower()
+        if key == "host":
+            hosts += [w for w in words[1:] if not any(c in w for c in "*?!")]
+        elif key == "include":
+            for pattern in words[1:]:
+                pattern = os.path.expanduser(pattern)
+                base = Path(pattern) if os.path.isabs(pattern) else ssh_dir / pattern
+                for inc in sorted(base.parent.glob(base.name)):
+                    hosts += ssh_config_hosts(inc, seen)
+    return list(dict.fromkeys(hosts))
+
+
 def _remote_path_arg(path: str) -> str:
     """Quote ``path`` for the remote shell, keeping a leading ``~/`` expandable."""
     if path == "~":

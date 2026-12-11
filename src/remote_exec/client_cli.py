@@ -13,7 +13,7 @@ import typer
 from rich.table import Table
 
 from . import __version__
-from .add_server import AddServerError, add_server
+from .add_server import AddServerError, add_server, ssh_config_hosts
 from .client import (
     EXIT_CLIENT_ERROR,
     EXIT_INTERRUPTED,
@@ -51,7 +51,7 @@ app = typer.Typer(
     help="Run shell commands on remote-exec servers and stream their output, like ssh.",
     epilog=f"Config: {default_client_config_path()} (override with --config or $REMOTE_EXEC_CONFIG)",
     no_args_is_help=True,
-    add_completion=False,
+    add_completion=True,
     context_settings={"help_option_names": ["-h", "--help"]},
     rich_markup_mode="rich",
 )
@@ -176,7 +176,23 @@ def _call(config: ClientConfig, target: str, endpoint, connect_timeout, action) 
         return 141
 
 
-ARG_SERVER = typer.Argument(metavar="SERVER", show_default=False,
+def complete_server(ctx: typer.Context, incomplete: str) -> list[tuple[str, str]]:
+    """Shell completion for SERVER: configured server names, with their description or address."""
+    path = ctx.find_root().params.get("config")
+    try:
+        config = load_client_config(path)
+    except Exception:  # never break the user's shell over a bad config
+        return []
+    return [(name, ep.description or ep.address)
+            for name, ep in sorted(config.servers.items()) if name.startswith(incomplete)]
+
+
+def complete_ssh_host(incomplete: str) -> list[str]:
+    """Shell completion for `add`: Host aliases from ~/.ssh/config."""
+    return [h for h in ssh_config_hosts() if h.startswith(incomplete)]
+
+
+ARG_SERVER = typer.Argument(metavar="SERVER", show_default=False, autocompletion=complete_server,
                             help="Server name from the config (see `list`), or HOST[:PORT] (default port 50051).")
 OPT_CONNECT_TIMEOUT = typer.Option("--connect-timeout", metavar="SECONDS",
                                    help="Max wait for the server to accept the request [dim](default: 10)[/]")
@@ -291,10 +307,11 @@ def ping(
 
 @app.command()
 def add(
-    name: Annotated[str, typer.Argument(metavar="NAME", show_default=False,
+    name: Annotated[str, typer.Argument(metavar="NAME", show_default=False, autocompletion=complete_ssh_host,
                                         help="Name for the server in the client config.")],
     ssh: Annotated[Optional[str], typer.Option(
-        "--ssh", metavar="[USER@]HOST", help="SSH destination to fetch the token from [dim](default: NAME)[/]")] = None,
+        "--ssh", metavar="[USER@]HOST", autocompletion=complete_ssh_host,
+        help="SSH destination to fetch the token from [dim](default: NAME)[/]")] = None,
     address: Annotated[Optional[str], typer.Option(
         "--address", metavar="HOST[:PORT]",
         help="Where remote-exec-server listens [dim](default: the SSH host name, port 50051)[/]")] = None,

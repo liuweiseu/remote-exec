@@ -67,6 +67,15 @@ echo $?                                                        # 远程命令的
 
 `remote-exec-server COMMAND --help` 和 `remote-exec-client COMMAND --help` 会列出全部选项。
 
+**Tab 自动补全**（bash、zsh、fish、PowerShell）：执行一次，然后打开一个新的终端。
+
+```bash
+remote-exec-client --install-completion
+remote-exec-server --install-completion
+```
+
+可以补全子命令和选项；`run`/`ping` 补全配置文件里的 server 名称，`add` 补全 `~/.ssh/config` 里的 `Host` 别名。
+
 ## 配合 Claude Code 使用
 
 ```bash

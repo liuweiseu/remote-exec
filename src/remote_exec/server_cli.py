@@ -299,7 +299,7 @@ app = typer.Typer(
     name=PROG,
     help="remote-exec gRPC server: runs commands sent by remote-exec-client as the current (non-root) user.",
     no_args_is_help=True,
-    add_completion=False,
+    add_completion=True,
     context_settings={"help_option_names": ["-h", "--help"]},
     rich_markup_mode="rich",
 )

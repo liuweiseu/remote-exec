@@ -75,6 +75,16 @@ VPN (e.g. WireGuard/Tailscale), or enable TLS (see the guide).
 `remote-exec-server COMMAND --help` and `remote-exec-client COMMAND --help`
 list all options.
 
+**Tab completion** (bash, zsh, fish, PowerShell): run once, then open a new shell.
+
+```bash
+remote-exec-client --install-completion
+remote-exec-server --install-completion
+```
+
+It completes subcommands and options, server names from your config for `run`/`ping`,
+and `Host` aliases from `~/.ssh/config` for `add`.
+
 ## Use with Claude Code
 
 ```bash
